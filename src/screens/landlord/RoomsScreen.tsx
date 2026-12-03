@@ -1,9 +1,12 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -13,6 +16,8 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../../lib/supabase';
 
 interface Room {
@@ -68,16 +73,24 @@ function getContractBadge(contractEnd: string | null) {
     return { text: 'Đã hết hạn HĐ', bg: '#FEE2E2', color: '#B91C1C' };
   }
   if (daysLeft <= 30) {
-    return { text: `Sắp hết hạn (${daysLeft} ngày)`, bg: '#FFEDD5', color: '#C2410C' };
+    return {
+      text: `Sắp hết hạn (${daysLeft} ngày)`,
+      bg: '#FFEDD5',
+      color: '#C2410C',
+    };
   }
   return null;
 }
 
 export default function RoomsScreen({ navigation }: RoomsScreenProps) {
+  const insets = useSafeAreaInsets();
+  const modalScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+
   const [rooms, setRooms] = useState<Room[]>([]);
   const [filter, setFilter] = useState<FilterStatus>('all');
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
 
   const [modalVisible, setModalVisible] = useState(false);
   const [editingRoom, setEditingRoom] = useState<Room | null>(null);
@@ -89,6 +102,26 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
   const [deposit, setDeposit] = useState('2500000');
   const [contractEnd, setContractEnd] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const scrollModalToBottom = () => {
+    setTimeout(() => {
+      modalScrollRef.current?.scrollToEnd({ animated: true });
+    }, 120);
+  };
+
+  useEffect(() => {
+    const showSub = Keyboard.addListener('keyboardDidShow', (e) => {
+      setKeyboardHeight(e.endCoordinates.height);
+    });
+    const hideSub = Keyboard.addListener('keyboardDidHide', () => {
+      setKeyboardHeight(0);
+    });
+
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   const fetchRooms = useCallback(async () => {
     try {
@@ -160,6 +193,7 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
   };
 
   const handleSaveRoom = async () => {
+    Keyboard.dismiss();
     if (!roomName.trim()) {
       Alert.alert('Thiếu thông tin', 'Vui lòng nhập tên phòng (VD: Phòng 101)');
       return;
@@ -300,20 +334,16 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
     );
   };
 
+  const emptyCount = rooms.filter((r) => r.status === 'empty').length;
+  const occupiedCount = rooms.filter((r) => r.status === 'occupied').length;
   const filteredRooms = rooms.filter((r) =>
     filter === 'all' ? true : r.status === filter
   );
 
   const filterTabs: { key: FilterStatus; label: string }[] = [
     { key: 'all', label: `Tất cả (${rooms.length})` },
-    {
-      key: 'empty',
-      label: `Trống (${rooms.filter((r) => r.status === 'empty').length})`,
-    },
-    {
-      key: 'occupied',
-      label: `Đang thuê (${rooms.filter((r) => r.status === 'occupied').length})`,
-    },
+    { key: 'empty', label: `Trống (${emptyCount})` },
+    { key: 'occupied', label: `Đang thuê (${occupiedCount})` },
   ];
 
   if (initialLoading) {
@@ -326,18 +356,42 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
 
   return (
     <View style={styles.container}>
+      {/* Thống kê nhanh 3 chỉ số */}
+      <View style={styles.summaryRow}>
+        <View style={styles.summaryCard}>
+          <Text style={styles.summaryValue}>{rooms.length}</Text>
+          <Text style={styles.summaryLabel}>Tổng phòng</Text>
+        </View>
+        <View style={styles.summaryCard}>
+          <Text style={[styles.summaryValue, { color: '#059669' }]}>
+            {emptyCount}
+          </Text>
+          <Text style={styles.summaryLabel}>Đang trống</Text>
+        </View>
+        <View style={styles.summaryCard}>
+          <Text style={[styles.summaryValue, { color: '#1E3A8A' }]}>
+            {occupiedCount}
+          </Text>
+          <Text style={styles.summaryLabel}>Đang thuê</Text>
+        </View>
+      </View>
+
+      {/* Thanh hành động chính */}
       <View style={styles.topBar}>
         <TouchableOpacity style={styles.addBtn} onPress={openAddModal}>
-          <Text style={styles.addBtnText}>+ Thêm phòng</Text>
+          <Ionicons name="add-circle-outline" size={20} color="#FFFFFF" />
+          <Text style={styles.addBtnText}>Thêm phòng</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.bankBtn}
           onPress={() => navigation.navigate('BankSetting')}
         >
-          <Text style={styles.bankBtnText}>Cài đặt VietQR</Text>
+          <Ionicons name="qr-code-outline" size={18} color="#0F766E" />
+          <Text style={styles.bankBtnText}>VietQR</Text>
         </TouchableOpacity>
       </View>
 
+      {/* Bộ lọc trạng thái */}
       <View style={styles.filterRow}>
         {filterTabs.map((tab) => (
           <TouchableOpacity
@@ -352,64 +406,108 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
         ))}
       </View>
 
+      {/* Danh sách phòng */}
       <FlatList
         data={filteredRooms}
         keyExtractor={(item) => item.id}
+        contentContainerStyle={{ paddingBottom: 24 + insets.bottom }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         ListEmptyComponent={
-          <Text style={styles.emptyText}>Chưa có phòng nào. Bấm "+ Thêm phòng" để tạo mới.</Text>
+          <View style={styles.emptyBox}>
+            <Ionicons name="home-outline" size={40} color="#94A3B8" />
+            <Text style={styles.emptyTitle}>Chưa có phòng nào</Text>
+            <Text style={styles.emptyText}>
+              Bấm "Thêm phòng" ở trên để khởi tạo danh sách phòng trọ.
+            </Text>
+          </View>
         }
         renderItem={({ item }) => {
           const warning = getContractBadge(item.contract_end);
+          const isEmpty = item.status === 'empty';
+
           return (
-            <View style={styles.card}>
+            <View
+              style={[
+                styles.card,
+                { borderLeftColor: isEmpty ? '#10B981' : '#1E3A8A' },
+              ]}
+            >
               <View style={styles.cardHeader}>
-                <Text style={styles.roomTitle}>{item.room_name}</Text>
+                <View style={styles.roomNameRow}>
+                  <View style={styles.roomIconCircle}>
+                    <Ionicons name="bed-outline" size={17} color="#1E3A8A" />
+                  </View>
+                  <Text style={styles.roomTitle}>{item.room_name}</Text>
+                </View>
+
                 <View
                   style={[
                     styles.statusBadge,
-                    { backgroundColor: item.status === 'empty' ? '#DCFCE7' : '#DBEAFE' },
+                    { backgroundColor: isEmpty ? '#DCFCE7' : '#DBEAFE' },
                   ]}
                 >
                   <Text
                     style={{
                       fontSize: 12,
                       fontWeight: '700',
-                      color: item.status === 'empty' ? '#15803D' : '#1D4ED8',
+                      color: isEmpty ? '#15803D' : '#1D4ED8',
                     }}
                   >
-                    {item.status === 'empty' ? 'Phòng trống' : 'Đang thuê'}
+                    {isEmpty ? 'Phòng trống' : 'Đang thuê'}
                   </Text>
                 </View>
               </View>
 
-              <Text style={styles.infoLine}>
-                Giá thuê:{' '}
-                <Text style={styles.bold}>{Number(item.price).toLocaleString('vi-VN')}đ/tháng</Text>
+              <View style={styles.priceRow}>
+                <Text style={styles.priceText}>
+                  {Number(item.price).toLocaleString('vi-VN')}đ
+                </Text>
+                <Text style={styles.priceUnit}>/tháng</Text>
+              </View>
+
+              <Text style={styles.subRates}>
+                Điện {Number(item.elec_price).toLocaleString('vi-VN')}đ • Nước{' '}
+                {Number(item.water_price).toLocaleString('vi-VN')}đ • Mạng{' '}
+                {Number(item.internet_price).toLocaleString('vi-VN')}đ
               </Text>
-              <Text style={styles.infoLine}>
-                Mã mời vào phòng: <Text style={styles.inviteCode}>{item.invite_code}</Text>
-              </Text>
+
+              {/* Khung mã mời nổi bật */}
+              <View style={styles.inviteBox}>
+                <View style={styles.inviteLeft}>
+                  <Ionicons name="key-outline" size={16} color="#B45309" />
+                  <Text style={styles.inviteLabel}>Mã mời phòng:</Text>
+                </View>
+                <Text style={styles.inviteCode}>{item.invite_code}</Text>
+              </View>
+
               {item.contract_end && (
-                <Text style={styles.infoLine}>Hạn hợp đồng: {item.contract_end}</Text>
+                <View style={styles.contractRow}>
+                  <Ionicons name="calendar-outline" size={15} color="#64748B" />
+                  <Text style={styles.contractText}>
+                    Hạn HĐ: {item.contract_end}
+                  </Text>
+                </View>
               )}
 
               {warning && (
                 <View style={[styles.warningBox, { backgroundColor: warning.bg }]}>
+                  <Ionicons name="alert-circle-outline" size={15} color={warning.color} />
                   <Text style={{ color: warning.color, fontWeight: '700', fontSize: 12 }}>
                     {warning.text}
                   </Text>
                 </View>
               )}
 
-              <View style={styles.cardActions}>
+              <View style={styles.cardFooter}>
                 <TouchableOpacity style={styles.editBtn} onPress={() => openEditModal(item)}>
+                  <Ionicons name="create-outline" size={16} color="#1E3A8A" />
                   <Text style={styles.editBtnText}>Sửa</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.delBtn}
                   onPress={() => handleDeactivateRoom(item)}
                 >
+                  <Ionicons name="ban-outline" size={15} color="#DC2626" />
                   <Text style={styles.delBtnText}>Ngừng HĐ</Text>
                 </TouchableOpacity>
               </View>
@@ -418,23 +516,45 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
         }}
       />
 
+      {/* Modal Thêm / Sửa phòng */}
       <Modal visible={modalVisible} animationType="slide" transparent>
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
-            <ScrollView>
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View
+            style={[
+              styles.modalCard,
+              { paddingBottom: 16 + Math.max(insets.bottom, 16) },
+            ]}
+          >
+            <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
                 {editingRoom ? `Sửa ${editingRoom.room_name}` : 'Thêm phòng trọ mới'}
               </Text>
+              <TouchableOpacity onPress={() => setModalVisible(false)}>
+                <Ionicons name="close" size={24} color="#64748B" />
+              </TouchableOpacity>
+            </View>
 
+            <ScrollView
+              ref={modalScrollRef}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{
+                paddingBottom: Platform.OS === 'android' ? keyboardHeight : 0,
+              }}
+            >
               <Text style={styles.label}>Tên phòng *</Text>
               <TextInput
                 style={styles.input}
                 value={roomName}
                 onChangeText={setRoomName}
                 placeholder="VD: Phòng 305"
+                placeholderTextColor="#94A3B8"
               />
 
-              <Text style={styles.label}>Giá thuê phòng (VNĐ)</Text>
+              <Text style={styles.label}>Giá thuê phòng (VNĐ/tháng)</Text>
               <TextInput
                 style={styles.input}
                 value={price}
@@ -442,44 +562,57 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
                 keyboardType="numeric"
               />
 
-              <Text style={styles.label}>Đơn giá điện (VNĐ/kWh)</Text>
-              <TextInput
-                style={styles.input}
-                value={elecPrice}
-                onChangeText={setElecPrice}
-                keyboardType="numeric"
-              />
+              <View style={styles.gridRow}>
+                <View style={styles.gridCol}>
+                  <Text style={styles.label}>Giá điện (đ/kWh)</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={elecPrice}
+                    onChangeText={setElecPrice}
+                    keyboardType="numeric"
+                  />
+                </View>
+                <View style={styles.gridCol}>
+                  <Text style={styles.label}>Giá nước (đ/m³)</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={waterPrice}
+                    onChangeText={setWaterPrice}
+                    keyboardType="numeric"
+                  />
+                </View>
+              </View>
 
-              <Text style={styles.label}>Đơn giá nước (VNĐ/m³)</Text>
-              <TextInput
-                style={styles.input}
-                value={waterPrice}
-                onChangeText={setWaterPrice}
-                keyboardType="numeric"
-              />
-
-              <Text style={styles.label}>Phí Internet/dịch vụ (VNĐ)</Text>
-              <TextInput
-                style={styles.input}
-                value={internetPrice}
-                onChangeText={setInternetPrice}
-                keyboardType="numeric"
-              />
-
-              <Text style={styles.label}>Tiền đặt cọc (VNĐ)</Text>
-              <TextInput
-                style={styles.input}
-                value={deposit}
-                onChangeText={setDeposit}
-                keyboardType="numeric"
-              />
+              <View style={styles.gridRow}>
+                <View style={styles.gridCol}>
+                  <Text style={styles.label}>Phí Internet (đ)</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={internetPrice}
+                    onChangeText={setInternetPrice}
+                    keyboardType="numeric"
+                  />
+                </View>
+                <View style={styles.gridCol}>
+                  <Text style={styles.label}>Tiền đặt cọc (đ)</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={deposit}
+                    onChangeText={setDeposit}
+                    onFocus={scrollModalToBottom}
+                    keyboardType="numeric"
+                  />
+                </View>
+              </View>
 
               <Text style={styles.label}>Ngày hết hạn hợp đồng (YYYY-MM-DD)</Text>
               <TextInput
                 style={styles.input}
                 value={contractEnd}
                 onChangeText={setContractEnd}
-                placeholder="VD: 2026-12-25"
+                onFocus={scrollModalToBottom}
+                placeholder="VD: 2026-12-25 (bỏ trống nếu chưa thuê)"
+                placeholderTextColor="#94A3B8"
               />
 
               <View style={styles.modalBtns}>
@@ -487,80 +620,241 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
                   style={styles.cancelBtn}
                   onPress={() => setModalVisible(false)}
                 >
-                  <Text style={{ fontWeight: '600', color: '#475569' }}>Hủy</Text>
+                  <Text style={styles.cancelBtnText}>Hủy</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[styles.saveBtn, saving && styles.disabledBtn]}
                   onPress={handleSaveRoom}
                   disabled={saving}
                 >
-                  <Text style={{ fontWeight: '700', color: '#FFF' }}>
-                    {saving ? 'Đang lưu...' : 'Lưu phòng'}
+                  <Text style={styles.saveBtnText}>
+                    {saving ? 'Đang lưu...' : 'Lưu thông tin'}
                   </Text>
                 </TouchableOpacity>
               </View>
             </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F8FAFC', padding: 14 },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  topBar: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12, gap: 10 },
-  addBtn: { flex: 1, backgroundColor: '#1E3A8A', padding: 12, borderRadius: 8, alignItems: 'center' },
-  addBtnText: { color: '#FFF', fontWeight: '700' },
-  bankBtn: { backgroundColor: '#0F766E', padding: 12, borderRadius: 8, alignItems: 'center' },
-  bankBtnText: { color: '#FFF', fontWeight: '700' },
-  filterRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
-  filterChip: {
+  container: { flex: 1, backgroundColor: '#F1F5F9', paddingHorizontal: 14, paddingTop: 12 },
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#F1F5F9' },
+  summaryRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  summaryCard: {
     flex: 1,
-    paddingVertical: 8,
-    borderRadius: 8,
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    paddingVertical: 10,
     alignItems: 'center',
-  },
-  filterChipActive: { backgroundColor: '#1E3A8A' },
-  filterText: { fontSize: 12, fontWeight: '600', color: '#334155' },
-  filterTextActive: { color: '#FFF' },
-  emptyText: { textAlign: 'center', color: '#64748B', marginTop: 40 },
-  card: {
-    backgroundColor: '#FFF',
-    borderRadius: 10,
-    padding: 14,
-    marginBottom: 10,
     borderWidth: 1,
     borderColor: '#E2E8F0',
   },
-  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
+  summaryValue: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
+  summaryLabel: { fontSize: 11, fontWeight: '600', color: '#64748B', marginTop: 2 },
+  topBar: { flexDirection: 'row', gap: 10, marginBottom: 12 },
+  addBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    backgroundColor: '#1E3A8A',
+    height: 44,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+  },
+  addBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 15 },
+  bankBtn: {
+    flexDirection: 'row',
+    backgroundColor: '#CCFBF1',
+    borderWidth: 1,
+    borderColor: '#99F6E4',
+    paddingHorizontal: 16,
+    height: 44,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+  },
+  bankBtnText: { color: '#0F766E', fontWeight: '700', fontSize: 14 },
+  filterRow: {
+    flexDirection: 'row',
+    backgroundColor: '#E2E8F0',
+    borderRadius: 10,
+    padding: 3,
+    marginBottom: 12,
+  },
+  filterChip: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  filterChipActive: {
+    backgroundColor: '#FFFFFF',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 2,
+    elevation: 1,
+  },
+  filterText: { fontSize: 12, fontWeight: '600', color: '#475569' },
+  filterTextActive: { color: '#1E3A8A', fontWeight: '700' },
+  emptyBox: { alignItems: 'center', marginTop: 48, paddingHorizontal: 24 },
+  emptyTitle: { fontSize: 16, fontWeight: '700', color: '#334155', marginTop: 10 },
+  emptyText: { textAlign: 'center', color: '#64748B', fontSize: 13, marginTop: 4 },
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderLeftWidth: 4,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  cardHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  roomNameRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  roomIconCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    backgroundColor: '#EFF6FF',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   roomTitle: { fontSize: 17, fontWeight: '700', color: '#0F172A' },
-  statusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 },
-  infoLine: { fontSize: 14, color: '#334155', marginBottom: 3 },
-  bold: { fontWeight: '700', color: '#0F172A' },
-  inviteCode: { fontWeight: '700', color: '#B45309', letterSpacing: 1 },
-  warningBox: { marginTop: 6, paddingVertical: 4, paddingHorizontal: 8, borderRadius: 6, alignSelf: 'flex-start' },
-  cardActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 10 },
-  editBtn: { paddingVertical: 6, paddingHorizontal: 14, borderRadius: 6, backgroundColor: '#E0F2FE' },
-  editBtnText: { color: '#0369A1', fontWeight: '600' },
-  delBtn: { paddingVertical: 6, paddingHorizontal: 14, borderRadius: 6, backgroundColor: '#FEE2E2' },
-  delBtnText: { color: '#B91C1C', fontWeight: '600' },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 16 },
-  modalCard: { backgroundColor: '#FFF', borderRadius: 12, padding: 16, maxHeight: '88%' },
-  modalTitle: { fontSize: 18, fontWeight: '700', color: '#1E3A8A', marginBottom: 12 },
-  label: { fontSize: 13, fontWeight: '600', color: '#475569', marginBottom: 4 },
+  statusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20 },
+  priceRow: { flexDirection: 'row', alignItems: 'baseline', marginBottom: 4 },
+  priceText: { fontSize: 18, fontWeight: '800', color: '#1E3A8A' },
+  priceUnit: { fontSize: 13, color: '#64748B', marginLeft: 2 },
+  subRates: { fontSize: 12, color: '#64748B', marginBottom: 10 },
+  inviteBox: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 8,
+  },
+  inviteLeft: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  inviteLabel: { fontSize: 13, fontWeight: '600', color: '#92400E' },
+  inviteCode: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#B45309',
+    letterSpacing: 1.5,
+  },
+  contractRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
+  contractText: { fontSize: 13, color: '#475569' },
+  warningBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 2,
+    marginBottom: 6,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    alignSelf: 'flex-start',
+  },
+  cardFooter: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+    marginTop: 8,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+  },
+  editBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 7,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    backgroundColor: '#EFF6FF',
+  },
+  editBtnText: { color: '#1E3A8A', fontWeight: '700', fontSize: 13 },
+  delBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 7,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    backgroundColor: '#FEF2F2',
+  },
+  delBtnText: { color: '#DC2626', fontWeight: '700', fontSize: 13 },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    maxHeight: '90%',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  modalTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
+  gridRow: { flexDirection: 'row', gap: 10 },
+  gridCol: { flex: 1 },
+  label: { fontSize: 12, fontWeight: '600', color: '#475569', marginBottom: 5 },
   input: {
+    backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#CBD5E1',
-    borderRadius: 8,
-    padding: 10,
-    marginBottom: 10,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    height: 44,
+    marginBottom: 12,
     fontSize: 14,
+    color: '#0F172A',
   },
-  modalBtns: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 8 },
-  cancelBtn: { paddingVertical: 10, paddingHorizontal: 18, borderRadius: 8, backgroundColor: '#E2E8F0' },
-  saveBtn: { paddingVertical: 10, paddingHorizontal: 20, borderRadius: 8, backgroundColor: '#1E3A8A' },
+  modalBtns: { flexDirection: 'row', gap: 10, marginTop: 6, marginBottom: 8 },
+  cancelBtn: {
+    flex: 1,
+    height: 46,
+    borderRadius: 10,
+    backgroundColor: '#F1F5F9',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  cancelBtnText: { fontWeight: '700', color: '#475569' },
+  saveBtn: {
+    flex: 2,
+    height: 46,
+    borderRadius: 10,
+    backgroundColor: '#1E3A8A',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  saveBtnText: { fontWeight: '700', color: '#FFFFFF', fontSize: 15 },
   disabledBtn: { opacity: 0.6 },
 });
