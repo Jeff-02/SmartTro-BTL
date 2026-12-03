@@ -6,6 +6,16 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Cho phép SmartTro truy cập ảnh để gửi báo cáo sự cố.",
+          "cameraPermission": "Cho phép SmartTro dùng camera để chụp ảnh sự cố.",
+          "microphonePermission": false
+        }
+      ]
+    ],
     "ios": {
       "supportsTablet": true
     },

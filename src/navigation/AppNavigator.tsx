@@ -16,6 +16,7 @@ import LoginScreen from '../screens/auth/LoginScreen';
 import RegisterScreen from '../screens/auth/RegisterScreen';
 import RoomsScreen from '../screens/landlord/RoomsScreen';
 import BankSettingScreen from '../screens/landlord/BankSettingScreen';
+import MaintenanceScreen from '../screens/maintenance/MaintenanceScreen';
 
 // Màn hình chờ sẵn cho SV2 (Bách), SV3 (Đại), SV4 (Toàn) thay thế sau
 const Placeholder = ({ label }: { label: string }) => (
@@ -30,22 +31,20 @@ const RecordMeterPlaceholder = () => (
 const LandlordBillsPlaceholder = () => (
   <Placeholder label="Phân hệ Hóa đơn Chủ trọ (SV2 - Bách)" />
 );
-const MaintenancePlaceholder = () => (
-  <Placeholder label="Phân hệ Báo cáo sự cố (SV4 - Toàn)" />
-);
 const StatsPlaceholder = () => (
   <Placeholder label="Phân hệ Thống kê KPI (SV4 - Toàn)" />
 );
 
+const LandlordMaintenanceScreen = () => <MaintenanceScreen role="landlord" />;
+
 const TenantHomePlaceholder = () => (
-  <View style={styles.center}>
-    <Text style={styles.tenantTitle}>Giao diện Người thuê (SV3 - Đại)</Text>
-    <TouchableOpacity
-      style={styles.logoutLink}
-      onPress={() => supabase.auth.signOut()}
-    >
-      <Text style={styles.logoutText}>Đăng xuất</Text>
-    </TouchableOpacity>
+  <View style={{ flex: 1, backgroundColor: '#F8FAFC' }}>
+    <View style={{ padding: 8, alignItems: 'flex-end' }}>
+      <TouchableOpacity style={styles.logoutLink} onPress={() => supabase.auth.signOut()}>
+        <Text style={styles.logoutText}>Đ?ng xuất</Text>
+      </TouchableOpacity>
+    </View>
+    <MaintenanceScreen role="tenant" />
   </View>
 );
 
@@ -72,7 +71,7 @@ function LandlordTabs() {
       />
       <Tab.Screen
         name="Maintenance"
-        component={MaintenancePlaceholder}
+        component={LandlordMaintenanceScreen}
         options={{ title: 'Sự cố' }}
       />
       <Tab.Screen
