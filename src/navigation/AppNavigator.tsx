@@ -15,8 +15,10 @@ import { supabase } from '../lib/supabase';
 import LoginScreen from '../screens/auth/LoginScreen';
 import RegisterScreen from '../screens/auth/RegisterScreen';
 import RoomsScreen from '../screens/landlord/RoomsScreen';
+import StatsScreen from '../screens/landlord/StatsScreen';
 import BankSettingScreen from '../screens/landlord/BankSettingScreen';
 import MaintenanceScreen from '../screens/maintenance/MaintenanceScreen';
+import NotificationsScreen from '../screens/notifications/NotificationsScreen';
 
 // Màn hình chờ sẵn cho SV2 (Bách), SV3 (Đại), SV4 (Toàn) thay thế sau
 const Placeholder = ({ label }: { label: string }) => (
@@ -31,20 +33,28 @@ const RecordMeterPlaceholder = () => (
 const LandlordBillsPlaceholder = () => (
   <Placeholder label="Phân hệ Hóa đơn Chủ trọ (SV2 - Bách)" />
 );
-const StatsPlaceholder = () => (
-  <Placeholder label="Phân hệ Thống kê KPI (SV4 - Toàn)" />
-);
-
 const LandlordMaintenanceScreen = () => <MaintenanceScreen role="landlord" />;
+const LandlordNotificationsScreen = () => <NotificationsScreen role="landlord" />;
+const TenantMaintenanceScreen = () => <MaintenanceScreen role="tenant" />;
+const TenantNotificationsScreen = () => <NotificationsScreen role="tenant" />;
+
+function TenantTabs() {
+  return (
+    <Tab.Navigator screenOptions={{ headerTitleAlign: 'center' }}>
+      <Tab.Screen name="Maintenance" component={TenantMaintenanceScreen} options={{ title: '\u0053\u1ef1 c\u1ed1' }} />
+      <Tab.Screen name="Notifications" component={TenantNotificationsScreen} options={{ title: '\u0054h\u00f4ng b\u00e1o' }} />
+    </Tab.Navigator>
+  );
+}
 
 const TenantHomePlaceholder = () => (
   <View style={{ flex: 1, backgroundColor: '#F8FAFC' }}>
     <View style={{ padding: 8, alignItems: 'flex-end' }}>
       <TouchableOpacity style={styles.logoutLink} onPress={() => supabase.auth.signOut()}>
-        <Text style={styles.logoutText}>Đ?ng xuất</Text>
+        <Text style={styles.logoutText}>{String.fromCharCode(272) + String.fromCharCode(259) + "ng xu" + String.fromCharCode(7845) + "t"}</Text>
       </TouchableOpacity>
     </View>
-    <MaintenanceScreen role="tenant" />
+    <TenantTabs />
   </View>
 );
 
@@ -76,8 +86,13 @@ function LandlordTabs() {
       />
       <Tab.Screen
         name="Stats"
-        component={StatsPlaceholder}
+        component={StatsScreen}
         options={{ title: 'Thống kê' }}
+      />
+      <Tab.Screen
+        name="Notifications"
+        component={LandlordNotificationsScreen}
+        options={{ title: '\u0054h\u00f4ng b\u00e1o' }}
       />
     </Tab.Navigator>
   );
