@@ -22,6 +22,8 @@ import LoginScreen from '../screens/auth/LoginScreen';
 import RegisterScreen from '../screens/auth/RegisterScreen';
 import RoomsScreen from '../screens/landlord/RoomsScreen';
 import BankSettingScreen from '../screens/landlord/BankSettingScreen';
+import RecordMeterScreen from '../screens/landlord/RecordMeterScreen';
+import LandlordBillsScreen from '../screens/landlord/LandlordBillsScreen';
 
 const Placeholder = ({
   icon,
@@ -39,22 +41,6 @@ const Placeholder = ({
     <Text style={styles.placeholderTitle}>{title}</Text>
     <Text style={styles.placeholderText}>{subtitle}</Text>
   </View>
-);
-
-const RecordMeterPlaceholder = () => (
-  <Placeholder
-    icon="flash-outline"
-    title="Chốt chỉ số điện nước"
-    subtitle="Phân hệ đang được SV2 (Xuân Bách) phát triển"
-  />
-);
-
-const LandlordBillsPlaceholder = () => (
-  <Placeholder
-    icon="receipt-outline"
-    title="Quản lý hóa đơn"
-    subtitle="Phân hệ đang được SV2 (Xuân Bách) phát triển"
-  />
 );
 
 const MaintenancePlaceholder = () => (
@@ -154,12 +140,12 @@ function LandlordTabs() {
       />
       <Tab.Screen
         name="RecordMeter"
-        component={RecordMeterPlaceholder}
+        component={RecordMeterScreen}
         options={{ title: 'Chốt số' }}
       />
       <Tab.Screen
         name="LandlordBills"
-        component={LandlordBillsPlaceholder}
+        component={LandlordBillsScreen}
         options={{ title: 'Hóa đơn' }}
       />
       <Tab.Screen
