@@ -1,0 +1,501 @@
+import React, { useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import { useNavigation, useRoute } from "@react-navigation/native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Ionicons } from "@expo/vector-icons";
+import * as ImagePicker from "expo-image-picker";
+import { getImageSignedUrl, supabase, uploadImage } from "../../lib/supabase";
+import { TenantInvoice, TenantRoom } from "./TenantHomeScreen";
+
+function formatMonthYear(dateStr: string): string {
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return "";
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  return `${month}/${d.getFullYear()}`;
+}
+
+export default function InvoiceDetailScreen() {
+  const route = useRoute<any>();
+  const navigation = useNavigation<any>();
+  const insets = useSafeAreaInsets();
+  const { invoice, room }: { invoice: TenantInvoice; room: TenantRoom } =
+    route.params;
+
+  const [bank, setBank] = useState<{
+    code: string;
+    account: string;
+    owner: string;
+  }>({
+    code: "MB",
+    account: "",
+    owner: "",
+  });
+  const [meterUrl, setMeterUrl] = useState<string | null>(null);
+  const [proofUrl, setProofUrl] = useState<string | null>(null);
+  const [loadingExtra, setLoadingExtra] = useState(true);
+  const [zoomImg, setZoomImg] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+
+  // [T-26, T-27] Lấy STK chủ trọ theo landlord_id & tạo Signed URL cho ảnh private
+  useEffect(() => {
+    let isMounted = true;
+
+    const loadExtra = async () => {
+      try {
+        const [{ data: landlord }, signedMeter, signedProof] =
+          await Promise.all([
+            supabase
+              .from("users")
+              .select("bank_code, bank_account, full_name")
+              .eq("id", room.landlord_id)
+              .maybeSingle(),
+            invoice.meter_img
+              ? getImageSignedUrl(invoice.meter_img)
+              : Promise.resolve(null),
+            invoice.proof_img
+              ? getImageSignedUrl(invoice.proof_img)
+              : Promise.resolve(null),
+          ]);
+
+        if (!isMounted) return;
+        if (landlord) {
+          setBank({
+            code: landlord.bank_code || "MB",
+            account: landlord.bank_account || "",
+            owner: landlord.full_name || "",
+          });
+        }
+        setMeterUrl(signedMeter);
+        setProofUrl(signedProof);
+      } finally {
+        if (isMounted) setLoadingExtra(false);
+      }
+    };
+
+    loadExtra();
+    return () => {
+      isMounted = false;
+    };
+  }, [invoice.meter_img, invoice.proof_img, room.landlord_id]);
+
+  // [T-26] Bóc tách chi tiết từng khoản
+  const elecUsed = Math.max(0, invoice.elec_new - invoice.elec_old);
+  const waterUsed = Math.max(0, invoice.water_new - invoice.water_old);
+  const elecCost = elecUsed * Number(room.elec_price || 0);
+  const waterCost = waterUsed * Number(room.water_price || 0);
+  const monthLabel = formatMonthYear(invoice.created_at);
+
+  // [T-27] Sinh URL VietQR động (tự điền STK, số tiền, nội dung)
+  const cleanRoom = room.room_name.replace(/[^a-zA-Z0-9\s]/g, "").trim();
+  const transferInfo = `${cleanRoom} THANH TOAN T${monthLabel.replace("/", "")}`;
+  const vietQrUrl = bank.account
+    ? `https://img.vietqr.io/image/${bank.code}-${bank.account}-compact2.png?amount=${invoice.total_amount}&addInfo=${encodeURIComponent(
+        transferInfo,
+      )}`
+    : null;
+
+  // [T-28] Chọn ảnh biên lai -> uploadImage('proofs') -> cập nhật status = 'pending'
+  const handleUploadProof = async () => {
+    try {
+      const permission =
+        await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert(
+          "Thiếu quyền",
+          "Vui lòng cấp quyền truy cập thư viện ảnh để gửi biên lai.",
+        );
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        allowsEditing: false,
+        quality: 0.6,
+      });
+
+      if (result.canceled || !result.assets || result.assets.length === 0)
+        return;
+
+      setUploading(true);
+      const filePath = await uploadImage(result.assets[0].uri, "proofs");
+      if (!filePath) {
+        Alert.alert(
+          "Lỗi tải ảnh",
+          "Không thể tải ảnh biên lai lên hệ thống. Vui lòng thử lại.",
+        );
+        return;
+      }
+
+      const { error: updateErr } = await supabase
+        .from("invoices")
+        .update({ proof_img: filePath, status: "pending" })
+        .eq("id", invoice.id);
+
+      if (updateErr) throw updateErr;
+
+      // Gửi thông báo cho chủ trọ biết khách vừa nộp biên lai
+      if (room.landlord_id) {
+        await supabase.from("notifications").insert({
+          user_id: room.landlord_id,
+          title: "Biên lai thanh toán mới",
+          content: `${room.room_name} đã gửi biên lai thanh toán hóa đơn tháng ${monthLabel} (${Number(
+            invoice.total_amount,
+          ).toLocaleString("vi-VN")}đ). Vui lòng kiểm tra và xác nhận.`,
+          is_read: false,
+        });
+      }
+
+      Alert.alert(
+        "Đã gửi biên lai",
+        "Hóa đơn đã chuyển sang trạng thái Chờ duyệt. Chủ trọ sẽ xác nhận sớm nhất!",
+      );
+      navigation.goBack();
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Có lỗi xảy ra khi gửi biên lai";
+      Alert.alert("Lỗi", message);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  return (
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={{
+        paddingBottom: 24 + Math.max(insets.bottom, 16),
+      }}
+      showsVerticalScrollIndicator={false}
+    >
+      {/* [T-26] Thẻ bóc tách chi tiết tiền & ảnh công tơ */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>
+          Chi tiết hóa đơn tháng {monthLabel} — {room.room_name}
+        </Text>
+
+        <View style={styles.detailBox}>
+          <View style={styles.detailRow}>
+            <Text style={styles.detailLabel}>Tiền phòng:</Text>
+            <Text style={styles.detailValue}>
+              {Number(room.price).toLocaleString("vi-VN")}đ
+            </Text>
+          </View>
+
+          <View style={styles.detailRow}>
+            <Text style={styles.detailLabel}>
+              Điện ({invoice.elec_old} → {invoice.elec_new} = {elecUsed} kWh):
+            </Text>
+            <Text style={styles.detailValue}>
+              {elecCost.toLocaleString("vi-VN")}đ
+            </Text>
+          </View>
+
+          <View style={styles.detailRow}>
+            <Text style={styles.detailLabel}>
+              Nước ({invoice.water_old} → {invoice.water_new} = {waterUsed} m³):
+            </Text>
+            <Text style={styles.detailValue}>
+              {waterCost.toLocaleString("vi-VN")}đ
+            </Text>
+          </View>
+
+          <View style={styles.detailRow}>
+            <Text style={styles.detailLabel}>Mạng Internet:</Text>
+            <Text style={styles.detailValue}>
+              {Number(room.internet_price).toLocaleString("vi-VN")}đ
+            </Text>
+          </View>
+
+          <View style={[styles.detailRow, styles.totalRow]}>
+            <Text style={styles.totalLabel}>TỔNG CỘNG:</Text>
+            <Text style={styles.totalValue}>
+              {Number(invoice.total_amount).toLocaleString("vi-VN")}đ
+            </Text>
+          </View>
+        </View>
+
+        {loadingExtra ? (
+          <ActivityIndicator
+            size="small"
+            color="#1E3A8A"
+            style={{ marginTop: 8 }}
+          />
+        ) : meterUrl ? (
+          <TouchableOpacity
+            style={styles.meterPreviewWrap}
+            onPress={() => setZoomImg(meterUrl)}
+          >
+            <View style={styles.meterHeader}>
+              <Ionicons name="speedometer-outline" size={16} color="#1E3A8A" />
+              <Text style={styles.meterTitle}>
+                Ảnh công tơ đối chiếu (chạm để phóng to)
+              </Text>
+            </View>
+            <Image source={{ uri: meterUrl }} style={styles.previewImg} />
+          </TouchableOpacity>
+        ) : (
+          <Text style={styles.noImgText}>
+            Chủ trọ không đính kèm ảnh công tơ cho hóa đơn này.
+          </Text>
+        )}
+      </View>
+
+      {/* [T-27, T-28] Thẻ thanh toán VietQR & Upload biên lai */}
+      {invoice.status !== "paid" ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Thanh toán nhanh qua VietQR</Text>
+
+          {loadingExtra ? (
+            <ActivityIndicator
+              size="small"
+              color="#1E3A8A"
+              style={{ marginVertical: 24 }}
+            />
+          ) : vietQrUrl ? (
+            <>
+              <Text style={styles.qrHint}>
+                Mở app ngân hàng quét mã bên dưới — tự động điền đúng STK, số
+                tiền và nội dung.
+              </Text>
+              <Image
+                source={{ uri: vietQrUrl }}
+                style={styles.qrImage}
+                resizeMode="contain"
+              />
+              <View style={styles.bankInfoBox}>
+                <Text style={styles.bankInfoText}>
+                  Ngân hàng: <Text style={styles.bold}>{bank.code}</Text> • STK:{" "}
+                  <Text style={styles.bold}>{bank.account}</Text>
+                </Text>
+                {bank.owner ? (
+                  <Text style={styles.bankInfoText}>
+                    Chủ TK: <Text style={styles.bold}>{bank.owner}</Text>
+                  </Text>
+                ) : null}
+                <Text style={styles.bankInfoText}>
+                  Nội dung: <Text style={styles.bold}>{transferInfo}</Text>
+                </Text>
+              </View>
+            </>
+          ) : (
+            <View style={styles.warnBox}>
+              <Ionicons name="alert-circle-outline" size={18} color="#DC2626" />
+              <Text style={styles.warnText}>
+                Chủ trọ chưa cấu hình tài khoản ngân hàng nhận VietQR.
+              </Text>
+            </View>
+          )}
+
+          {proofUrl && (
+            <TouchableOpacity
+              style={styles.proofBox}
+              onPress={() => setZoomImg(proofUrl)}
+            >
+              <Text style={styles.proofLabel}>
+                Ảnh biên lai bạn đã gửi (chạm để phóng to):
+              </Text>
+              <Image source={{ uri: proofUrl }} style={styles.previewImg} />
+            </TouchableOpacity>
+          )}
+
+          <TouchableOpacity
+            style={[styles.uploadBtn, uploading && styles.disabledBtn]}
+            onPress={handleUploadProof}
+            disabled={uploading}
+          >
+            {uploading ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <>
+                <Ionicons
+                  name="cloud-upload-outline"
+                  size={20}
+                  color="#FFFFFF"
+                />
+                <Text style={styles.uploadBtnText}>
+                  {invoice.status === "pending"
+                    ? "Tải lại ảnh biên lai chuyển khoản"
+                    : "Tải ảnh biên lai chuyển khoản"}
+                </Text>
+              </>
+            )}
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <View style={[styles.card, styles.paidCard]}>
+          <Ionicons name="checkmark-circle" size={26} color="#16A34A" />
+          <Text style={styles.paidText}>
+            Hóa đơn này đã được chủ trọ xác nhận thanh toán.
+          </Text>
+          {proofUrl && (
+            <TouchableOpacity
+              style={styles.viewProofBtn}
+              onPress={() => setZoomImg(proofUrl)}
+            >
+              <Text style={styles.viewProofText}>Xem lại ảnh biên lai</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
+
+      {/* [T-26] Modal phóng to ảnh công tơ / biên lai */}
+      <Modal visible={!!zoomImg} transparent animationType="fade">
+        <TouchableOpacity
+          style={styles.modalBg}
+          activeOpacity={1}
+          onPress={() => setZoomImg(null)}
+        >
+          {zoomImg && (
+            <Image
+              source={{ uri: zoomImg }}
+              style={styles.zoomImage}
+              resizeMode="contain"
+            />
+          )}
+          <Text style={styles.closeHint}>Chạm bất kỳ đâu để đóng</Text>
+        </TouchableOpacity>
+      </Modal>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: "#F1F5F9", padding: 14 },
+  card: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+  },
+  cardTitle: {
+    fontSize: 16,
+    fontWeight: "800",
+    color: "#0F172A",
+    marginBottom: 12,
+  },
+  detailBox: {
+    backgroundColor: "#F8FAFC",
+    borderRadius: 12,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    marginBottom: 12,
+  },
+  detailRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginBottom: 8,
+  },
+  detailLabel: { fontSize: 13, color: "#475569", flex: 1, paddingRight: 8 },
+  detailValue: { fontSize: 13, fontWeight: "600", color: "#0F172A" },
+  totalRow: {
+    borderTopWidth: 1,
+    borderTopColor: "#CBD5E1",
+    paddingTop: 10,
+    marginTop: 4,
+    marginBottom: 0,
+  },
+  totalLabel: { fontSize: 14, fontWeight: "800", color: "#1E3A8A" },
+  totalValue: { fontSize: 18, fontWeight: "800", color: "#1E3A8A" },
+  meterPreviewWrap: { marginTop: 4 },
+  meterHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginBottom: 6,
+  },
+  meterTitle: { fontSize: 13, fontWeight: "700", color: "#1E3A8A" },
+  previewImg: {
+    width: "100%",
+    height: 180,
+    borderRadius: 10,
+    resizeMode: "cover",
+  },
+  noImgText: { fontSize: 12, color: "#64748B", fontStyle: "italic" },
+  qrHint: { fontSize: 12, color: "#64748B", marginBottom: 10, lineHeight: 18 },
+  qrImage: { width: "100%", height: 290, marginBottom: 10 },
+  bankInfoBox: {
+    backgroundColor: "#EFF6FF",
+    borderRadius: 10,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: "#BFDBFE",
+    marginBottom: 12,
+    gap: 3,
+  },
+  bankInfoText: { fontSize: 12, color: "#1E3A8A" },
+  bold: { fontWeight: "800" },
+  warnBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#FEF2F2",
+    padding: 12,
+    borderRadius: 10,
+    marginBottom: 12,
+  },
+  warnText: { color: "#DC2626", fontSize: 13, flex: 1, fontWeight: "600" },
+  proofBox: { marginBottom: 12 },
+  proofLabel: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#D97706",
+    marginBottom: 6,
+  },
+  uploadBtn: {
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#059669",
+    height: 48,
+    borderRadius: 12,
+  },
+  uploadBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 15 },
+  disabledBtn: { opacity: 0.6 },
+  paidCard: {
+    backgroundColor: "#DCFCE7",
+    borderColor: "#86EFAC",
+    alignItems: "center",
+    gap: 8,
+  },
+  paidText: {
+    color: "#15803D",
+    fontWeight: "700",
+    fontSize: 14,
+    textAlign: "center",
+  },
+  viewProofBtn: {
+    marginTop: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: "#FFFFFF",
+  },
+  viewProofText: { color: "#15803D", fontWeight: "700", fontSize: 13 },
+  modalBg: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.92)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 16,
+  },
+  zoomImage: { width: "100%", height: "78%" },
+  closeHint: {
+    color: "#E2E8F0",
+    marginTop: 14,
+    fontWeight: "600",
+    fontSize: 13,
+  },
+});

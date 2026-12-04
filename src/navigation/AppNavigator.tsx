@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -6,24 +6,26 @@ import {
   Text,
   TouchableOpacity,
   View,
-} from 'react-native';
-import { NavigationContainer } from '@react-navigation/native';
-import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+} from "react-native";
+import { NavigationContainer } from "@react-navigation/native";
+import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import {
   SafeAreaProvider,
   useSafeAreaInsets,
-} from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
-import { Session } from '@supabase/supabase-js';
-import { supabase } from '../lib/supabase';
+} from "react-native-safe-area-context";
+import { Ionicons } from "@expo/vector-icons";
+import { Session } from "@supabase/supabase-js";
+import { supabase } from "../lib/supabase";
 
-import LoginScreen from '../screens/auth/LoginScreen';
-import RegisterScreen from '../screens/auth/RegisterScreen';
-import RoomsScreen from '../screens/landlord/RoomsScreen';
-import BankSettingScreen from '../screens/landlord/BankSettingScreen';
-import RecordMeterScreen from '../screens/landlord/RecordMeterScreen';
-import LandlordBillsScreen from '../screens/landlord/LandlordBillsScreen';
+import LoginScreen from "../screens/auth/LoginScreen";
+import RegisterScreen from "../screens/auth/RegisterScreen";
+import RoomsScreen from "../screens/landlord/RoomsScreen";
+import BankSettingScreen from "../screens/landlord/BankSettingScreen";
+import RecordMeterScreen from "../screens/landlord/RecordMeterScreen";
+import LandlordBillsScreen from "../screens/landlord/LandlordBillsScreen";
+import TenantHomeScreen from "../screens/tenant/TenantHomeScreen";
+import InvoiceDetailScreen from "../screens/tenant/InvoiceDetailScreen";
 
 const Placeholder = ({
   icon,
@@ -59,6 +61,84 @@ const StatsPlaceholder = () => (
   />
 );
 
+const NotificationsPlaceholder = () => (
+  <Placeholder
+    icon="notifications-outline"
+    title="Thông báo"
+    subtitle="Phân hệ đang được SV4 (Khánh Toàn) phát triển"
+  />
+);
+
+function TenantTabs() {
+  const insets = useSafeAreaInsets();
+  const bottomInset = Math.max(
+    insets.bottom,
+    Platform.OS === "android" ? 12 : 0,
+  );
+
+  return (
+    <Tab.Navigator
+      screenOptions={({ route }) => ({
+        headerTitleAlign: "center",
+        headerStyle: {
+          backgroundColor: "#FFFFFF",
+          elevation: 0,
+          shadowOpacity: 0,
+          borderBottomWidth: 1,
+          borderBottomColor: "#E2E8F0",
+        },
+        headerTitleStyle: {
+          fontWeight: "700",
+          fontSize: 17,
+          color: "#0F172A",
+        },
+        tabBarActiveTintColor: "#1E3A8A",
+        tabBarInactiveTintColor: "#64748B",
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: "600",
+          marginTop: 2,
+        },
+        tabBarStyle: {
+          backgroundColor: "#FFFFFF",
+          borderTopWidth: 1,
+          borderTopColor: "#E2E8F0",
+          height: 58 + bottomInset,
+          paddingTop: 6,
+          paddingBottom: bottomInset,
+        },
+        tabBarIcon: ({ focused, color, size }) => {
+          let iconName: keyof typeof Ionicons.glyphMap = "home-outline";
+          if (route.name === "TenantHome") {
+            iconName = focused ? "home" : "home-outline";
+          } else if (route.name === "TenantMaintenance") {
+            iconName = focused ? "build" : "build-outline";
+          } else if (route.name === "TenantNotifications") {
+            iconName = focused ? "notifications" : "notifications-outline";
+          }
+          return <Ionicons name={iconName} size={size} color={color} />;
+        },
+      })}
+    >
+      <Tab.Screen
+        name="TenantHome"
+        component={TenantHomeScreen}
+        options={{ title: "Trang chủ" }}
+      />
+      <Tab.Screen
+        name="TenantMaintenance"
+        component={MaintenancePlaceholder}
+        options={{ title: "Báo hỏng" }}
+      />
+      <Tab.Screen
+        name="TenantNotifications"
+        component={NotificationsPlaceholder}
+        options={{ title: "Thông báo" }}
+      />
+    </Tab.Navigator>
+  );
+}
+
 const TenantHomePlaceholder = () => (
   <View style={styles.center}>
     <View style={styles.placeholderIconBox}>
@@ -83,51 +163,54 @@ const Tab = createBottomTabNavigator();
 
 function LandlordTabs() {
   const insets = useSafeAreaInsets();
-  const bottomInset = Math.max(insets.bottom, Platform.OS === 'android' ? 12 : 0);
+  const bottomInset = Math.max(
+    insets.bottom,
+    Platform.OS === "android" ? 12 : 0,
+  );
 
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
-        headerTitleAlign: 'center',
+        headerTitleAlign: "center",
         headerStyle: {
-          backgroundColor: '#FFFFFF',
+          backgroundColor: "#FFFFFF",
           elevation: 0,
           shadowOpacity: 0,
           borderBottomWidth: 1,
-          borderBottomColor: '#E2E8F0',
+          borderBottomColor: "#E2E8F0",
         },
         headerTitleStyle: {
-          fontWeight: '700',
+          fontWeight: "700",
           fontSize: 17,
-          color: '#0F172A',
+          color: "#0F172A",
         },
-        tabBarActiveTintColor: '#1E3A8A',
-        tabBarInactiveTintColor: '#64748B',
+        tabBarActiveTintColor: "#1E3A8A",
+        tabBarInactiveTintColor: "#64748B",
         tabBarLabelStyle: {
           fontSize: 11,
-          fontWeight: '600',
+          fontWeight: "600",
           marginTop: 2,
         },
         tabBarStyle: {
-          backgroundColor: '#FFFFFF',
+          backgroundColor: "#FFFFFF",
           borderTopWidth: 1,
-          borderTopColor: '#E2E8F0',
+          borderTopColor: "#E2E8F0",
           height: 58 + bottomInset,
           paddingTop: 6,
           paddingBottom: bottomInset,
         },
         tabBarIcon: ({ focused, color, size }) => {
-          let iconName: keyof typeof Ionicons.glyphMap = 'home-outline';
-          if (route.name === 'Rooms') {
-            iconName = focused ? 'home' : 'home-outline';
-          } else if (route.name === 'RecordMeter') {
-            iconName = focused ? 'flash' : 'flash-outline';
-          } else if (route.name === 'LandlordBills') {
-            iconName = focused ? 'receipt' : 'receipt-outline';
-          } else if (route.name === 'Maintenance') {
-            iconName = focused ? 'build' : 'build-outline';
-          } else if (route.name === 'Stats') {
-            iconName = focused ? 'stats-chart' : 'stats-chart-outline';
+          let iconName: keyof typeof Ionicons.glyphMap = "home-outline";
+          if (route.name === "Rooms") {
+            iconName = focused ? "home" : "home-outline";
+          } else if (route.name === "RecordMeter") {
+            iconName = focused ? "flash" : "flash-outline";
+          } else if (route.name === "LandlordBills") {
+            iconName = focused ? "receipt" : "receipt-outline";
+          } else if (route.name === "Maintenance") {
+            iconName = focused ? "build" : "build-outline";
+          } else if (route.name === "Stats") {
+            iconName = focused ? "stats-chart" : "stats-chart-outline";
           }
           return <Ionicons name={iconName} size={size} color={color} />;
         },
@@ -136,42 +219,42 @@ function LandlordTabs() {
       <Tab.Screen
         name="Rooms"
         component={RoomsScreen}
-        options={{ title: 'Phòng trọ' }}
+        options={{ title: "Phòng trọ" }}
       />
       <Tab.Screen
         name="RecordMeter"
         component={RecordMeterScreen}
-        options={{ title: 'Chốt số' }}
+        options={{ title: "Chốt số" }}
       />
       <Tab.Screen
         name="LandlordBills"
         component={LandlordBillsScreen}
-        options={{ title: 'Hóa đơn' }}
+        options={{ title: "Hóa đơn" }}
       />
       <Tab.Screen
         name="Maintenance"
         component={MaintenancePlaceholder}
-        options={{ title: 'Sự cố' }}
+        options={{ title: "Sự cố" }}
       />
       <Tab.Screen
         name="Stats"
         component={StatsPlaceholder}
-        options={{ title: 'Thống kê' }}
+        options={{ title: "Thống kê" }}
       />
     </Tab.Navigator>
   );
 }
 
 type AuthState =
-  | { status: 'checking' }
-  | { status: 'unauthenticated' }
-  | { status: 'ready'; role: 'landlord' | 'tenant' }
-  | { status: 'error'; message: string };
+  | { status: "checking" }
+  | { status: "unauthenticated" }
+  | { status: "ready"; role: "landlord" | "tenant" }
+  | { status: "error"; message: string };
 
 function RootNavigator() {
   const [session, setSession] = useState<Session | null>(null);
   const [sessionReady, setSessionReady] = useState(false);
-  const [authState, setAuthState] = useState<AuthState>({ status: 'checking' });
+  const [authState, setAuthState] = useState<AuthState>({ status: "checking" });
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -193,29 +276,29 @@ function RootNavigator() {
     if (!sessionReady) return;
 
     if (!session) {
-      setAuthState({ status: 'unauthenticated' });
+      setAuthState({ status: "unauthenticated" });
       return;
     }
 
     let isMounted = true;
-    setAuthState({ status: 'checking' });
+    setAuthState({ status: "checking" });
 
     supabase
-      .from('users')
-      .select('role')
-      .eq('id', session.user.id)
+      .from("users")
+      .select("role")
+      .eq("id", session.user.id)
       .maybeSingle()
       .then(({ data, error }) => {
         if (!isMounted) return;
         if (error || !data) {
           setAuthState({
-            status: 'error',
-            message: 'Không tìm thấy hồ sơ. Vui lòng đăng xuất và thử lại.',
+            status: "error",
+            message: "Không tìm thấy hồ sơ. Vui lòng đăng xuất và thử lại.",
           });
         } else {
           setAuthState({
-            status: 'ready',
-            role: data.role as 'landlord' | 'tenant',
+            status: "ready",
+            role: data.role as "landlord" | "tenant",
           });
         }
       });
@@ -225,7 +308,7 @@ function RootNavigator() {
     };
   }, [session, sessionReady]);
 
-  if (!sessionReady || authState.status === 'checking') {
+  if (!sessionReady || authState.status === "checking") {
     return (
       <View style={styles.center}>
         <ActivityIndicator size="large" color="#1E3A8A" />
@@ -233,7 +316,7 @@ function RootNavigator() {
     );
   }
 
-  if (authState.status === 'error') {
+  if (authState.status === "error") {
     return (
       <View style={styles.center}>
         <Text style={styles.errorText}>{authState.message}</Text>
@@ -250,12 +333,12 @@ function RootNavigator() {
   return (
     <NavigationContainer>
       <Stack.Navigator screenOptions={{ headerShown: false }}>
-        {authState.status === 'unauthenticated' ? (
+        {authState.status === "unauthenticated" ? (
           <>
             <Stack.Screen name="Login" component={LoginScreen} />
             <Stack.Screen name="Register" component={RegisterScreen} />
           </>
-        ) : authState.role === 'landlord' ? (
+        ) : authState.role === "landlord" ? (
           <>
             <Stack.Screen name="LandlordMain" component={LandlordTabs} />
             <Stack.Screen
@@ -263,15 +346,28 @@ function RootNavigator() {
               component={BankSettingScreen}
               options={{
                 headerShown: true,
-                title: 'Cài đặt VietQR & Tài khoản',
-                headerTitleAlign: 'center',
-                headerTintColor: '#0F172A',
-                headerStyle: { backgroundColor: '#FFFFFF' },
+                title: "Cài đặt VietQR & Tài khoản",
+                headerTitleAlign: "center",
+                headerTintColor: "#0F172A",
+                headerStyle: { backgroundColor: "#FFFFFF" },
               }}
             />
           </>
         ) : (
-          <Stack.Screen name="TenantHome" component={TenantHomePlaceholder} />
+          <>
+            <Stack.Screen name="TenantMain" component={TenantTabs} />
+            <Stack.Screen
+              name="InvoiceDetail"
+              component={InvoiceDetailScreen}
+              options={{
+                headerShown: true,
+                title: "Chi tiết hóa đơn & Thanh toán",
+                headerTitleAlign: "center",
+                headerTintColor: "#0F172A",
+                headerStyle: { backgroundColor: "#FFFFFF" },
+              }}
+            />
+          </>
         )}
       </Stack.Navigator>
     </NavigationContainer>
@@ -289,41 +385,41 @@ export default function AppNavigator() {
 const styles = StyleSheet.create({
   center: {
     flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#F1F5F9',
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: "#F1F5F9",
     padding: 24,
   },
   placeholderIconBox: {
     width: 64,
     height: 64,
     borderRadius: 20,
-    backgroundColor: '#DBEAFE',
-    justifyContent: 'center',
-    alignItems: 'center',
+    backgroundColor: "#DBEAFE",
+    justifyContent: "center",
+    alignItems: "center",
     marginBottom: 14,
   },
   placeholderTitle: {
     fontSize: 18,
-    fontWeight: '700',
-    color: '#0F172A',
+    fontWeight: "700",
+    color: "#0F172A",
     marginBottom: 6,
   },
   placeholderText: {
-    color: '#64748B',
+    color: "#64748B",
     fontSize: 14,
-    textAlign: 'center',
+    textAlign: "center",
     marginBottom: 20,
   },
   logoutBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     gap: 6,
     paddingVertical: 10,
     paddingHorizontal: 18,
     borderRadius: 10,
-    backgroundColor: '#FEE2E2',
+    backgroundColor: "#FEE2E2",
   },
-  logoutText: { color: '#DC2626', fontWeight: '700', fontSize: 14 },
-  errorText: { color: '#DC2626', marginBottom: 16, textAlign: 'center' },
+  logoutText: { color: "#DC2626", fontWeight: "700", fontSize: 14 },
+  errorText: { color: "#DC2626", marginBottom: 16, textAlign: "center" },
 });
