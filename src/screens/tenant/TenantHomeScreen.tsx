@@ -1,0 +1,537 @@
+import React, { useCallback, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Keyboard,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Ionicons } from "@expo/vector-icons";
+import { supabase } from "../../lib/supabase";
+
+export interface TenantRoom {
+  id: string;
+  landlord_id: string;
+  room_name: string;
+  price: number;
+  elec_price: number;
+  water_price: number;
+  internet_price: number;
+  status: "empty" | "occupied";
+  invite_code: string;
+  contract_end: string | null;
+  deposit: number;
+}
+
+export interface TenantInvoice {
+  id: string;
+  room_id: string;
+  elec_old: number;
+  elec_new: number;
+  water_old: number;
+  water_new: number;
+  total_amount: number;
+  meter_img: string | null;
+  proof_img: string | null;
+  status: "unpaid" | "pending" | "paid";
+  created_at: string;
+}
+
+function formatMonthYear(dateStr: string): string {
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return "";
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  return `${month}/${d.getFullYear()}`;
+}
+
+export default function TenantHomeScreen() {
+  const navigation = useNavigation<any>();
+  const insets = useSafeAreaInsets();
+
+  const [room, setRoom] = useState<TenantRoom | null>(null);
+  const [invoices, setInvoices] = useState<TenantInvoice[]>([]);
+  const [inviteCode, setInviteCode] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [joining, setJoining] = useState(false);
+
+  // [T-21, T-22] Tải thông tin phòng & danh sách hóa đơn của người thuê
+  const loadData = useCallback(async () => {
+    try {
+      const {
+        data: { user },
+        error: userError,
+      } = await supabase.auth.getUser();
+
+      if (userError) throw userError;
+      if (!user) return;
+
+      const { data: profile, error: profileErr } = await supabase
+        .from("users")
+        .select("room_id")
+        .eq("id", user.id)
+        .maybeSingle();
+
+      if (profileErr) throw profileErr;
+
+      if (profile?.room_id) {
+        const [
+          { data: roomData, error: roomErr },
+          { data: invData, error: invErr },
+        ] = await Promise.all([
+          supabase
+            .from("rooms")
+            .select("*")
+            .eq("id", profile.room_id)
+            .maybeSingle(),
+          supabase
+            .from("invoices")
+            .select("*")
+            .eq("room_id", profile.room_id)
+            .order("created_at", { ascending: false }),
+        ]);
+
+        if (roomErr) throw roomErr;
+        if (invErr) throw invErr;
+
+        setRoom((roomData as TenantRoom) || null);
+        setInvoices((invData as TenantInvoice[]) || []);
+      } else {
+        setRoom(null);
+        setInvoices([]);
+      }
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Không thể tải dữ liệu phòng trọ";
+      Alert.alert("Lỗi tải dữ liệu", message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // [T-36] Tự động làm mới khi quay về tab Trang chủ
+  useFocusEffect(
+    useCallback(() => {
+      loadData();
+    }, [loadData]),
+  );
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await loadData();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  // [T-20] Nhập mã mời 6 ký tự ghép vào phòng qua RPC của Supabase
+  const handleJoinRoom = async () => {
+    Keyboard.dismiss();
+    const code = inviteCode.trim().toUpperCase();
+    if (code.length < 4) {
+      Alert.alert(
+        "Thiếu thông tin",
+        "Vui lòng nhập đúng Mã mời 6 ký tự từ chủ trọ.",
+      );
+      return;
+    }
+
+    setJoining(true);
+    try {
+      const { data, error } = await supabase.rpc("join_room_by_code", {
+        p_invite_code: code,
+      });
+
+      if (error) {
+        Alert.alert(
+          "Không thể vào phòng",
+          error.message || "Mã mời không hợp lệ hoặc phòng đã có người thuê.",
+        );
+        return;
+      }
+
+      const roomName =
+        typeof data === "object" && data !== null && "room_name" in data
+          ? (data as { room_name?: string }).room_name
+          : null;
+
+      Alert.alert(
+        "Thành công",
+        roomName
+          ? `Bạn đã ghép vào ${roomName}!`
+          : "Bạn đã ghép vào phòng thành công!",
+      );
+      setInviteCode("");
+      await loadData();
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Không thể tham gia phòng";
+      Alert.alert("Lỗi", message);
+    } finally {
+      setJoining(false);
+    }
+  };
+
+  const getStatusBadge = (status: TenantInvoice["status"]) => {
+    switch (status) {
+      case "paid":
+        return { text: "Đã đóng", bg: "#DCFCE7", color: "#16A34A" };
+      case "pending":
+        return { text: "Chờ duyệt", bg: "#FEF3C7", color: "#D97706" };
+      default:
+        return { text: "Chưa đóng", bg: "#FEE2E2", color: "#DC2626" };
+    }
+  };
+
+  if (loading) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator size="large" color="#1E3A8A" />
+      </View>
+    );
+  }
+
+  // [T-09, T-20] Giao diện nhập Mã mời khi chưa có phòng
+  if (!room) {
+    return (
+      <View style={styles.joinContainer}>
+        <View style={styles.joinCard}>
+          <View style={styles.iconCircle}>
+            <Ionicons name="key-outline" size={30} color="#1E3A8A" />
+          </View>
+          <Text style={styles.joinTitle}>Tham gia phòng trọ</Text>
+          <Text style={styles.joinSub}>
+            Nhập Mã mời 6 ký tự do chủ trọ cung cấp để kết nối tự động vào phòng
+            của bạn.
+          </Text>
+
+          <TextInput
+            style={styles.codeInput}
+            placeholder="VD: P305AB"
+            placeholderTextColor="#94A3B8"
+            autoCapitalize="characters"
+            maxLength={10}
+            value={inviteCode}
+            onChangeText={setInviteCode}
+          />
+
+          <TouchableOpacity
+            style={[styles.joinBtn, joining && styles.disabledBtn]}
+            onPress={handleJoinRoom}
+            disabled={joining}
+          >
+            {joining ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <>
+                <Ionicons name="enter-outline" size={18} color="#FFFFFF" />
+                <Text style={styles.joinBtnText}>Xác nhận vào phòng</Text>
+              </>
+            )}
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.logoutLink}
+            onPress={() => supabase.auth.signOut()}
+          >
+            <Ionicons name="log-out-outline" size={16} color="#DC2626" />
+            <Text style={styles.logoutLinkText}>Đăng xuất</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  }
+
+  // [T-21, T-22, T-36] Giao diện đã có phòng + Lịch sử hóa đơn + Pull-to-Refresh
+  return (
+    <View style={styles.container}>
+      {/* Thẻ thông tin phòng & hợp đồng */}
+      <View style={styles.roomCard}>
+        <View style={styles.rowBetween}>
+          <View style={styles.roomNameRow}>
+            <Ionicons name="home" size={20} color="#FFFFFF" />
+            <Text style={styles.roomTitle}>{room.room_name}</Text>
+          </View>
+          <TouchableOpacity
+            style={styles.logoutPill}
+            onPress={() => supabase.auth.signOut()}
+          >
+            <Ionicons name="log-out-outline" size={14} color="#FEE2E2" />
+            <Text style={styles.logoutPillText}>Đăng xuất</Text>
+          </TouchableOpacity>
+        </View>
+
+        <Text style={styles.roomPrice}>
+          {Number(room.price).toLocaleString("vi-VN")}đ
+          <Text style={styles.roomPriceUnit}> / tháng</Text>
+        </Text>
+
+        <View style={styles.metaGrid}>
+          <Text style={styles.metaText}>
+            • Điện: {Number(room.elec_price).toLocaleString("vi-VN")}đ/kWh |
+            Nước: {Number(room.water_price).toLocaleString("vi-VN")}đ/m³
+          </Text>
+          <Text style={styles.metaText}>
+            • Internet: {Number(room.internet_price).toLocaleString("vi-VN")}đ |
+            Cọc: {Number(room.deposit || 0).toLocaleString("vi-VN")}đ
+          </Text>
+          <Text style={styles.metaText}>
+            • Hạn hợp đồng: {room.contract_end || "Chưa cập nhật"}
+          </Text>
+        </View>
+      </View>
+
+      {/* Lịch sử hóa đơn */}
+      <View style={styles.sectionHeader}>
+        <Text style={styles.sectionTitle}>
+          Lịch sử hóa đơn ({invoices.length})
+        </Text>
+        <Text style={styles.sectionHint}>Kéo xuống để làm mới</Text>
+      </View>
+
+      <FlatList
+        data={invoices}
+        keyExtractor={(item) => item.id}
+        contentContainerStyle={{ paddingBottom: 24 + insets.bottom }}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+        }
+        ListEmptyComponent={
+          <View style={styles.emptyBox}>
+            <Ionicons name="receipt-outline" size={40} color="#94A3B8" />
+            <Text style={styles.emptyTitle}>Chưa có hóa đơn nào</Text>
+            <Text style={styles.emptyText}>
+              Khi chủ trọ chốt điện nước, hóa đơn mới sẽ hiển thị tại đây.
+            </Text>
+          </View>
+        }
+        renderItem={({ item }) => {
+          const badge = getStatusBadge(item.status);
+          const monthLabel = formatMonthYear(item.created_at);
+          const dateLabel = new Date(item.created_at).toLocaleDateString(
+            "vi-VN",
+          );
+
+          return (
+            <TouchableOpacity
+              style={styles.invCard}
+              onPress={() =>
+                navigation.navigate("InvoiceDetail", { invoice: item, room })
+              }
+            >
+              <View style={styles.rowBetween}>
+                <Text style={styles.invMonth}>Hóa đơn tháng {monthLabel}</Text>
+                <View style={[styles.badge, { backgroundColor: badge.bg }]}>
+                  <Text style={[styles.badgeText, { color: badge.color }]}>
+                    {badge.text}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.amountRow}>
+                <Text style={styles.invAmount}>
+                  {Number(item.total_amount).toLocaleString("vi-VN")}đ
+                </Text>
+                <Text style={styles.invDate}>Ngày tạo: {dateLabel}</Text>
+              </View>
+
+              <Text style={styles.invSub}>
+                Điện: {item.elec_old} → {item.elec_new} (
+                {item.elec_new - item.elec_old} kWh) • Nước: {item.water_old} →{" "}
+                {item.water_new} ({item.water_new - item.water_old} m³)
+              </Text>
+
+              <View style={styles.invFooter}>
+                <Text style={styles.invAction}>
+                  {item.status === "paid"
+                    ? "Xem lại chi tiết hóa đơn →"
+                    : "Xem chi tiết & Thanh toán VietQR →"}
+                </Text>
+              </View>
+            </TouchableOpacity>
+          );
+        }}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  center: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: "#F1F5F9",
+  },
+  container: {
+    flex: 1,
+    backgroundColor: "#F1F5F9",
+    paddingHorizontal: 14,
+    paddingTop: 12,
+  },
+  joinContainer: {
+    flex: 1,
+    justifyContent: "center",
+    padding: 20,
+    backgroundColor: "#F1F5F9",
+  },
+  joinCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 18,
+    padding: 22,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    alignItems: "center",
+  },
+  iconCircle: {
+    width: 60,
+    height: 60,
+    borderRadius: 18,
+    backgroundColor: "#DBEAFE",
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: 14,
+  },
+  joinTitle: {
+    fontSize: 20,
+    fontWeight: "800",
+    color: "#0F172A",
+    marginBottom: 6,
+  },
+  joinSub: {
+    fontSize: 13,
+    color: "#64748B",
+    textAlign: "center",
+    lineHeight: 19,
+    marginBottom: 18,
+  },
+  codeInput: {
+    width: "100%",
+    height: 50,
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1,
+    borderColor: "#CBD5E1",
+    borderRadius: 12,
+    textAlign: "center",
+    fontSize: 19,
+    fontWeight: "800",
+    letterSpacing: 2,
+    color: "#1E3A8A",
+    marginBottom: 14,
+  },
+  joinBtn: {
+    width: "100%",
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: "#1E3A8A",
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+    gap: 8,
+  },
+  joinBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 15 },
+  disabledBtn: { opacity: 0.6 },
+  logoutLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    marginTop: 18,
+    paddingVertical: 6,
+  },
+  logoutLinkText: { color: "#DC2626", fontWeight: "700", fontSize: 13 },
+  roomCard: {
+    backgroundColor: "#1E3A8A",
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 14,
+  },
+  rowBetween: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  roomNameRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  roomTitle: { fontSize: 19, fontWeight: "800", color: "#FFFFFF" },
+  logoutPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: "rgba(239, 68, 68, 0.25)",
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 20,
+  },
+  logoutPillText: { color: "#FEE2E2", fontSize: 12, fontWeight: "700" },
+  roomPrice: {
+    fontSize: 22,
+    fontWeight: "800",
+    color: "#FFFFFF",
+    marginTop: 8,
+  },
+  roomPriceUnit: { fontSize: 13, fontWeight: "500", color: "#BFDBFE" },
+  metaGrid: {
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: "rgba(255,255,255,0.18)",
+    gap: 4,
+  },
+  metaText: { color: "#DBEAFE", fontSize: 12, lineHeight: 18 },
+  sectionHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 8,
+  },
+  sectionTitle: { fontSize: 15, fontWeight: "700", color: "#0F172A" },
+  sectionHint: { fontSize: 11, color: "#64748B" },
+  emptyBox: { alignItems: "center", marginTop: 42, paddingHorizontal: 24 },
+  emptyTitle: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: "#334155",
+    marginTop: 10,
+  },
+  emptyText: {
+    textAlign: "center",
+    color: "#64748B",
+    fontSize: 13,
+    marginTop: 4,
+  },
+  invCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+  },
+  invMonth: { fontSize: 15, fontWeight: "700", color: "#0F172A" },
+  badge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20 },
+  badgeText: { fontSize: 12, fontWeight: "700" },
+  amountRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "baseline",
+    marginTop: 8,
+    marginBottom: 4,
+  },
+  invAmount: { fontSize: 20, fontWeight: "800", color: "#1E3A8A" },
+  invDate: { fontSize: 12, color: "#64748B" },
+  invSub: { fontSize: 12, color: "#64748B", marginBottom: 10 },
+  invFooter: {
+    borderTopWidth: 1,
+    borderTopColor: "#F1F5F9",
+    paddingTop: 8,
+    alignItems: "flex-end",
+  },
+  invAction: { fontSize: 12, fontWeight: "700", color: "#1E3A8A" },
+});
