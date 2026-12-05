@@ -24,50 +24,21 @@ import RoomsScreen from "../screens/landlord/RoomsScreen";
 import BankSettingScreen from "../screens/landlord/BankSettingScreen";
 import RecordMeterScreen from "../screens/landlord/RecordMeterScreen";
 import LandlordBillsScreen from "../screens/landlord/LandlordBillsScreen";
+import StatsScreen from "../screens/landlord/StatsScreen";
 import TenantHomeScreen from "../screens/tenant/TenantHomeScreen";
 import InvoiceDetailScreen from "../screens/tenant/InvoiceDetailScreen";
+import MaintenanceScreen from "../screens/maintenance/MaintenanceScreen";
+import NotificationsScreen from "../screens/notifications/NotificationsScreen";
 
-const Placeholder = ({
-  icon,
-  title,
-  subtitle,
-}: {
-  icon: keyof typeof Ionicons.glyphMap;
-  title: string;
-  subtitle: string;
-}) => (
-  <View style={styles.center}>
-    <View style={styles.placeholderIconBox}>
-      <Ionicons name={icon} size={32} color="#1E3A8A" />
-    </View>
-    <Text style={styles.placeholderTitle}>{title}</Text>
-    <Text style={styles.placeholderText}>{subtitle}</Text>
-  </View>
-);
+const Stack = createNativeStackNavigator();
+const Tab = createBottomTabNavigator();
 
-const MaintenancePlaceholder = () => (
-  <Placeholder
-    icon="build-outline"
-    title="Báo cáo sự cố"
-    subtitle="Phân hệ đang được SV4 (Khánh Toàn) phát triển"
-  />
+const LandlordMaintenanceScreen = () => <MaintenanceScreen role="landlord" />;
+const LandlordNotificationsScreen = () => (
+  <NotificationsScreen role="landlord" />
 );
-
-const StatsPlaceholder = () => (
-  <Placeholder
-    icon="stats-chart-outline"
-    title="Thống kê doanh thu"
-    subtitle="Phân hệ đang được SV4 (Khánh Toàn) phát triển"
-  />
-);
-
-const NotificationsPlaceholder = () => (
-  <Placeholder
-    icon="notifications-outline"
-    title="Thông báo"
-    subtitle="Phân hệ đang được SV4 (Khánh Toàn) phát triển"
-  />
-);
+const TenantMaintenanceScreen = () => <MaintenanceScreen role="tenant" />;
+const TenantNotificationsScreen = () => <NotificationsScreen role="tenant" />;
 
 function TenantTabs() {
   const insets = useSafeAreaInsets();
@@ -127,39 +98,17 @@ function TenantTabs() {
       />
       <Tab.Screen
         name="TenantMaintenance"
-        component={MaintenancePlaceholder}
+        component={TenantMaintenanceScreen}
         options={{ title: "Báo hỏng" }}
       />
       <Tab.Screen
         name="TenantNotifications"
-        component={NotificationsPlaceholder}
+        component={TenantNotificationsScreen}
         options={{ title: "Thông báo" }}
       />
     </Tab.Navigator>
   );
 }
-
-const TenantHomePlaceholder = () => (
-  <View style={styles.center}>
-    <View style={styles.placeholderIconBox}>
-      <Ionicons name="home-outline" size={32} color="#1E3A8A" />
-    </View>
-    <Text style={styles.placeholderTitle}>Không gian Người thuê</Text>
-    <Text style={styles.placeholderText}>
-      Phân hệ đang được SV3 (Đức Đại) phát triển
-    </Text>
-    <TouchableOpacity
-      style={styles.logoutBtn}
-      onPress={() => supabase.auth.signOut()}
-    >
-      <Ionicons name="log-out-outline" size={18} color="#DC2626" />
-      <Text style={styles.logoutText}>Đăng xuất</Text>
-    </TouchableOpacity>
-  </View>
-);
-
-const Stack = createNativeStackNavigator();
-const Tab = createBottomTabNavigator();
 
 function LandlordTabs() {
   const insets = useSafeAreaInsets();
@@ -211,6 +160,8 @@ function LandlordTabs() {
             iconName = focused ? "build" : "build-outline";
           } else if (route.name === "Stats") {
             iconName = focused ? "stats-chart" : "stats-chart-outline";
+          } else if (route.name === "Notifications") {
+            iconName = focused ? "notifications" : "notifications-outline";
           }
           return <Ionicons name={iconName} size={size} color={color} />;
         },
@@ -233,13 +184,18 @@ function LandlordTabs() {
       />
       <Tab.Screen
         name="Maintenance"
-        component={MaintenancePlaceholder}
+        component={LandlordMaintenanceScreen}
         options={{ title: "Sự cố" }}
       />
       <Tab.Screen
         name="Stats"
-        component={StatsPlaceholder}
+        component={StatsScreen}
         options={{ title: "Thống kê" }}
+      />
+      <Tab.Screen
+        name="Notifications"
+        component={LandlordNotificationsScreen}
+        options={{ title: "Thông báo" }}
       />
     </Tab.Navigator>
   );
@@ -389,27 +345,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     backgroundColor: "#F1F5F9",
     padding: 24,
-  },
-  placeholderIconBox: {
-    width: 64,
-    height: 64,
-    borderRadius: 20,
-    backgroundColor: "#DBEAFE",
-    justifyContent: "center",
-    alignItems: "center",
-    marginBottom: 14,
-  },
-  placeholderTitle: {
-    fontSize: 18,
-    fontWeight: "700",
-    color: "#0F172A",
-    marginBottom: 6,
-  },
-  placeholderText: {
-    color: "#64748B",
-    fontSize: 14,
-    textAlign: "center",
-    marginBottom: 20,
   },
   logoutBtn: {
     flexDirection: "row",
