@@ -42,7 +42,14 @@ const COLORS = {
 };
 
 function getErrorMessage(error: unknown) {
-  return error instanceof Error ? error.message : 'Vui lòng thử lại.';
+  if (error instanceof Error) return error.message;
+
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const message = error.message;
+    if (typeof message === 'string' && message.trim()) return message;
+  }
+
+  return 'Vui lòng thử lại.';
 }
 
 export default function NotificationsScreen({ role, session: initialSession }: NotificationsScreenProps) {
@@ -115,7 +122,15 @@ export default function NotificationsScreen({ role, session: initialSession }: N
     }
     setSaving(true);
     try {
+      const {
+        data: { user },
+        error: userError,
+      } = await supabase.auth.getUser();
+      if (userError) throw userError;
+      if (!user) throw new Error('Không tìm thấy phiên đăng nhập. Hãy đăng nhập lại.');
+
       const { error } = await supabase.from('notifications').insert({
+        landlord_id: user.id,
         user_id: null,
         title: cleanTitle,
         content: cleanContent,
