@@ -18,7 +18,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { getImageSignedUrl, supabase, uploadImage } from '../../lib/supabase';
+import { supabase, uploadImage } from '../../lib/supabase';
 
 interface Room {
   id: string;
@@ -33,6 +33,7 @@ interface Room {
 export default function RecordMeterScreen() {
   const insets = useSafeAreaInsets();
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const selectedRoomIdRef = useRef<string | null>(null);
 
   const [rooms, setRooms] = useState<Room[]>([]);
   const [selectedRoom, setSelectedRoom] = useState<Room | null>(null);
@@ -60,47 +61,8 @@ export default function RecordMeterScreen() {
     };
   }, []);
 
-  const fetchRooms = useCallback(async () => {
-    try {
-      const {
-        data: { user },
-        error: userError,
-      } = await supabase.auth.getUser();
-
-      if (userError) throw userError;
-      if (!user) return;
-
-      const { data, error } = await supabase
-        .from('rooms')
-        .select('*')
-        .eq('landlord_id', user.id)
-        .eq('status', 'occupied')
-        .eq('is_active', true)
-        .order('room_name', { ascending: true });
-
-      if (error) throw error;
-      if (data) {
-        setRooms(data as Room[]);
-        if (data.length > 0 && !selectedRoom) {
-          handleSelectRoom(data[0] as Room);
-        }
-      }
-    } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : 'Không thể tải danh sách phòng';
-      Alert.alert('Lỗi', message);
-    } finally {
-      setLoadingRooms(false);
-    }
-  }, [selectedRoom]);
-
-  useFocusEffect(
-    useCallback(() => {
-      fetchRooms();
-    }, [fetchRooms])
-  );
-
-  const handleSelectRoom = async (room: Room) => {
+  const handleSelectRoom = useCallback(async (room: Room) => {
+    selectedRoomIdRef.current = room.id;
     setSelectedRoom(room);
     setRoomPickerVisible(false);
     setElecNew('');
@@ -127,7 +89,54 @@ export default function RecordMeterScreen() {
       setElecOld('0');
       setWaterOld('0');
     }
-  };
+  }, []);
+
+  const fetchRooms = useCallback(async () => {
+    try {
+      const {
+        data: { user },
+        error: userError,
+      } = await supabase.auth.getUser();
+
+      if (userError) throw userError;
+      if (!user) return;
+
+      const { data, error } = await supabase
+        .from('rooms')
+        .select('*')
+        .eq('landlord_id', user.id)
+        .eq('status', 'occupied')
+        .eq('is_active', true)
+        .order('room_name', { ascending: true });
+
+      if (error) throw error;
+      if (data) {
+        const list = data as Room[];
+        setRooms(list);
+        const currentMatch = list.find((r) => r.id === selectedRoomIdRef.current);
+        if (currentMatch) {
+          setSelectedRoom(currentMatch);
+        } else if (list.length > 0) {
+          handleSelectRoom(list[0]);
+        } else {
+          selectedRoomIdRef.current = null;
+          setSelectedRoom(null);
+        }
+      }
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Không thể tải danh sách phòng';
+      Alert.alert('Lỗi', message);
+    } finally {
+      setLoadingRooms(false);
+    }
+  }, [handleSelectRoom]);
+
+  useFocusEffect(
+    useCallback(() => {
+      fetchRooms();
+    }, [fetchRooms])
+  );
 
   const pickImage = async (useCamera: boolean) => {
     try {
@@ -217,7 +226,7 @@ export default function RecordMeterScreen() {
 
       const totalAmount = calculateTotal();
 
-      const { data: invoiceData, error: invoiceError } = await supabase
+      const { error: invoiceError } = await supabase
         .from('invoices')
         .insert({
           room_id: selectedRoom.id,

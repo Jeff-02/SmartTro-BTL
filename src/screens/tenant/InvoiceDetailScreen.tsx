@@ -24,6 +24,17 @@ function formatMonthYear(dateStr: string): string {
   return `${month}/${d.getFullYear()}`;
 }
 
+function toAsciiUpper(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d")
+    .replace(/[^a-zA-Z0-9\s]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toUpperCase();
+}
+
 export default function InvoiceDetailScreen() {
   const route = useRoute<any>();
   const navigation = useNavigation<any>();
@@ -46,7 +57,6 @@ export default function InvoiceDetailScreen() {
   const [zoomImg, setZoomImg] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
 
-  // [T-26, T-27] Lấy STK chủ trọ theo landlord_id & tạo Signed URL cho ảnh private
   useEffect(() => {
     let isMounted = true;
 
@@ -88,15 +98,13 @@ export default function InvoiceDetailScreen() {
     };
   }, [invoice.meter_img, invoice.proof_img, room.landlord_id]);
 
-  // [T-26] Bóc tách chi tiết từng khoản
   const elecUsed = Math.max(0, invoice.elec_new - invoice.elec_old);
   const waterUsed = Math.max(0, invoice.water_new - invoice.water_old);
   const elecCost = elecUsed * Number(room.elec_price || 0);
   const waterCost = waterUsed * Number(room.water_price || 0);
   const monthLabel = formatMonthYear(invoice.created_at);
 
-  // [T-27] Sinh URL VietQR động (tự điền STK, số tiền, nội dung)
-  const cleanRoom = room.room_name.replace(/[^a-zA-Z0-9\s]/g, "").trim();
+  const cleanRoom = toAsciiUpper(room.room_name);
   const transferInfo = `${cleanRoom} THANH TOAN T${monthLabel.replace("/", "")}`;
   const vietQrUrl = bank.account
     ? `https://img.vietqr.io/image/${bank.code}-${bank.account}-compact2.png?amount=${invoice.total_amount}&addInfo=${encodeURIComponent(
@@ -104,7 +112,6 @@ export default function InvoiceDetailScreen() {
       )}`
     : null;
 
-  // [T-28] Chọn ảnh biên lai -> uploadImage('proofs') -> cập nhật status = 'pending'
   const handleUploadProof = async () => {
     try {
       const permission =
@@ -142,7 +149,6 @@ export default function InvoiceDetailScreen() {
 
       if (updateErr) throw updateErr;
 
-      // Gửi thông báo cho chủ trọ biết khách vừa nộp biên lai
       if (room.landlord_id) {
         await supabase.from("notifications").insert({
           user_id: room.landlord_id,
@@ -176,7 +182,6 @@ export default function InvoiceDetailScreen() {
       }}
       showsVerticalScrollIndicator={false}
     >
-      {/* [T-26] Thẻ bóc tách chi tiết tiền & ảnh công tơ */}
       <View style={styles.card}>
         <Text style={styles.cardTitle}>
           Chi tiết hóa đơn tháng {monthLabel} — {room.room_name}
@@ -249,7 +254,6 @@ export default function InvoiceDetailScreen() {
         )}
       </View>
 
-      {/* [T-27, T-28] Thẻ thanh toán VietQR & Upload biên lai */}
       {invoice.status !== "paid" ? (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Thanh toán nhanh qua VietQR</Text>
@@ -347,7 +351,6 @@ export default function InvoiceDetailScreen() {
         </View>
       )}
 
-      {/* [T-26] Modal phóng to ảnh công tơ / biên lai */}
       <Modal visible={!!zoomImg} transparent animationType="fade">
         <TouchableOpacity
           style={styles.modalBg}

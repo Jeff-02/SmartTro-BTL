@@ -1,10 +1,13 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   FlatList,
   Keyboard,
+  KeyboardAvoidingView,
+  Platform,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -54,6 +57,7 @@ function formatMonthYear(dateStr: string): string {
 export default function TenantHomeScreen() {
   const navigation = useNavigation<any>();
   const insets = useSafeAreaInsets();
+  const joinScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
   const [room, setRoom] = useState<TenantRoom | null>(null);
   const [invoices, setInvoices] = useState<TenantInvoice[]>([]);
@@ -61,8 +65,25 @@ export default function TenantHomeScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [joining, setJoining] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
 
-  // [T-21, T-22] Tải thông tin phòng & danh sách hóa đơn của người thuê
+  useEffect(() => {
+    const showSub = Keyboard.addListener("keyboardDidShow", (e) => {
+      setKeyboardHeight(e.endCoordinates.height);
+      setTimeout(() => {
+        joinScrollRef.current?.scrollToEnd({ animated: true });
+      }, 100);
+    });
+    const hideSub = Keyboard.addListener("keyboardDidHide", () => {
+      setKeyboardHeight(0);
+    });
+
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
   const loadData = useCallback(async () => {
     try {
       const {
@@ -116,7 +137,6 @@ export default function TenantHomeScreen() {
     }
   }, []);
 
-  // [T-36] Tự động làm mới khi quay về tab Trang chủ
   useFocusEffect(
     useCallback(() => {
       loadData();
@@ -132,7 +152,6 @@ export default function TenantHomeScreen() {
     }
   };
 
-  // [T-20] Nhập mã mời 6 ký tự ghép vào phòng qua RPC của Supabase
   const handleJoinRoom = async () => {
     Keyboard.dismiss();
     const code = inviteCode.trim().toUpperCase();
@@ -199,65 +218,85 @@ export default function TenantHomeScreen() {
     );
   }
 
-  // [T-09, T-20] Giao diện nhập Mã mời khi chưa có phòng
   if (!room) {
     return (
-      <View style={styles.joinContainer}>
-        <View style={styles.joinCard}>
-          <View style={styles.iconCircle}>
-            <Ionicons name="key-outline" size={30} color="#1E3A8A" />
+      <KeyboardAvoidingView
+        style={styles.joinScreen}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+      >
+        <ScrollView
+          ref={joinScrollRef}
+          contentContainerStyle={[
+            styles.joinContainer,
+            {
+              paddingBottom:
+                Platform.OS === "android" && keyboardHeight > 0
+                  ? keyboardHeight + 24
+                  : 24,
+            },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={styles.joinCard}>
+            <View style={styles.iconCircle}>
+              <Ionicons name="key-outline" size={30} color="#1E3A8A" />
+            </View>
+            <Text style={styles.joinTitle}>Tham gia phòng trọ</Text>
+            <Text style={styles.joinSub}>
+              Nhập Mã mời 6 ký tự do chủ trọ cung cấp để kết nối tự động vào
+              phòng của bạn.
+            </Text>
+
+            <TextInput
+              style={styles.codeInput}
+              placeholder="VD: P305AB"
+              placeholderTextColor="#94A3B8"
+              autoCapitalize="characters"
+              maxLength={10}
+              returnKeyType="done"
+              value={inviteCode}
+              onChangeText={setInviteCode}
+              onSubmitEditing={handleJoinRoom}
+            />
+
+            <TouchableOpacity
+              style={[styles.joinBtn, joining && styles.disabledBtn]}
+              onPress={handleJoinRoom}
+              disabled={joining}
+            >
+              {joining ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <>
+                  <Ionicons name="enter-outline" size={18} color="#FFFFFF" />
+                  <Text style={styles.joinBtnText}>Xác nhận vào phòng</Text>
+                </>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.logoutLink}
+              onPress={() => supabase.auth.signOut()}
+            >
+              <Ionicons name="log-out-outline" size={16} color="#DC2626" />
+              <Text style={styles.logoutLinkText}>Đăng xuất</Text>
+            </TouchableOpacity>
           </View>
-          <Text style={styles.joinTitle}>Tham gia phòng trọ</Text>
-          <Text style={styles.joinSub}>
-            Nhập Mã mời 6 ký tự do chủ trọ cung cấp để kết nối tự động vào phòng
-            của bạn.
-          </Text>
-
-          <TextInput
-            style={styles.codeInput}
-            placeholder="VD: P305AB"
-            placeholderTextColor="#94A3B8"
-            autoCapitalize="characters"
-            maxLength={10}
-            value={inviteCode}
-            onChangeText={setInviteCode}
-          />
-
-          <TouchableOpacity
-            style={[styles.joinBtn, joining && styles.disabledBtn]}
-            onPress={handleJoinRoom}
-            disabled={joining}
-          >
-            {joining ? (
-              <ActivityIndicator color="#FFFFFF" />
-            ) : (
-              <>
-                <Ionicons name="enter-outline" size={18} color="#FFFFFF" />
-                <Text style={styles.joinBtnText}>Xác nhận vào phòng</Text>
-              </>
-            )}
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.logoutLink}
-            onPress={() => supabase.auth.signOut()}
-          >
-            <Ionicons name="log-out-outline" size={16} color="#DC2626" />
-            <Text style={styles.logoutLinkText}>Đăng xuất</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
     );
   }
 
-  // [T-21, T-22, T-36] Giao diện đã có phòng + Lịch sử hóa đơn + Pull-to-Refresh
   return (
     <View style={styles.container}>
       {/* Thẻ thông tin phòng & hợp đồng */}
       <View style={styles.roomCard}>
         <View style={styles.rowBetween}>
           <View style={styles.roomNameRow}>
-            <Ionicons name="home" size={20} color="#FFFFFF" />
+            <View style={styles.roomIconBadge}>
+              <Ionicons name="home" size={16} color="#FFFFFF" />
+            </View>
             <Text style={styles.roomTitle}>{room.room_name}</Text>
           </View>
           <TouchableOpacity
@@ -275,17 +314,43 @@ export default function TenantHomeScreen() {
         </Text>
 
         <View style={styles.metaGrid}>
-          <Text style={styles.metaText}>
-            • Điện: {Number(room.elec_price).toLocaleString("vi-VN")}đ/kWh |
-            Nước: {Number(room.water_price).toLocaleString("vi-VN")}đ/m³
-          </Text>
-          <Text style={styles.metaText}>
-            • Internet: {Number(room.internet_price).toLocaleString("vi-VN")}đ |
-            Cọc: {Number(room.deposit || 0).toLocaleString("vi-VN")}đ
-          </Text>
-          <Text style={styles.metaText}>
-            • Hạn hợp đồng: {room.contract_end || "Chưa cập nhật"}
-          </Text>
+          <View style={styles.metaRow}>
+            <View style={styles.metaCell}>
+              <Text style={styles.metaLabel}>Điện</Text>
+              <Text style={styles.metaValue}>
+                {Number(room.elec_price).toLocaleString("vi-VN")}đ/kWh
+              </Text>
+            </View>
+            <View style={styles.metaCell}>
+              <Text style={styles.metaLabel}>Nước</Text>
+              <Text style={styles.metaValue}>
+                {Number(room.water_price).toLocaleString("vi-VN")}đ/m³
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.metaRow}>
+            <View style={styles.metaCell}>
+              <Text style={styles.metaLabel}>Internet</Text>
+              <Text style={styles.metaValue}>
+                {Number(room.internet_price).toLocaleString("vi-VN")}đ
+              </Text>
+            </View>
+            <View style={styles.metaCell}>
+              <Text style={styles.metaLabel}>Tiền cọc</Text>
+              <Text style={styles.metaValue}>
+                {Number(room.deposit || 0).toLocaleString("vi-VN")}đ
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.contractLine}>
+            <Ionicons name="calendar-outline" size={13} color="#BFDBFE" />
+            <Text style={styles.contractLabel}>Hạn hợp đồng:</Text>
+            <Text style={styles.contractValue}>
+              {room.contract_end || "Chưa cập nhật"}
+            </Text>
+          </View>
         </View>
       </View>
 
@@ -377,11 +442,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingTop: 12,
   },
-  joinContainer: {
+  joinScreen: {
     flex: 1,
+    backgroundColor: "#F1F5F9",
+  },
+  joinContainer: {
+    flexGrow: 1,
     justifyContent: "center",
     padding: 20,
-    backgroundColor: "#F1F5F9",
   },
   joinCard: {
     backgroundColor: "#FFFFFF",
@@ -452,6 +520,11 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: 16,
     marginBottom: 14,
+    shadowColor: "#1E3A8A",
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.22,
+    shadowRadius: 10,
+    elevation: 4,
   },
   rowBetween: {
     flexDirection: "row",
@@ -459,6 +532,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   roomNameRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  roomIconBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: "rgba(255,255,255,0.18)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
   roomTitle: { fontSize: 19, fontWeight: "800", color: "#FFFFFF" },
   logoutPill: {
     flexDirection: "row",
@@ -471,20 +552,34 @@ const styles = StyleSheet.create({
   },
   logoutPillText: { color: "#FEE2E2", fontSize: 12, fontWeight: "700" },
   roomPrice: {
-    fontSize: 22,
+    fontSize: 23,
     fontWeight: "800",
     color: "#FFFFFF",
-    marginTop: 8,
+    marginTop: 10,
   },
   roomPriceUnit: { fontSize: 13, fontWeight: "500", color: "#BFDBFE" },
   metaGrid: {
-    marginTop: 10,
-    paddingTop: 10,
+    marginTop: 12,
+    paddingTop: 12,
     borderTopWidth: 1,
     borderTopColor: "rgba(255,255,255,0.18)",
-    gap: 4,
+    gap: 8,
   },
-  metaText: { color: "#DBEAFE", fontSize: 12, lineHeight: 18 },
+  metaRow: { flexDirection: "row", gap: 12 },
+  metaCell: { flex: 1 },
+  metaLabel: { color: "#93C5FD", fontSize: 11, fontWeight: "600" },
+  metaValue: { color: "#FFFFFF", fontSize: 13, fontWeight: "700", marginTop: 1 },
+  contractLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 2,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: "rgba(255,255,255,0.12)",
+  },
+  contractLabel: { color: "#BFDBFE", fontSize: 12 },
+  contractValue: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
   sectionHeader: {
     flexDirection: "row",
     justifyContent: "space-between",

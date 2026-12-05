@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -8,13 +8,14 @@ import {
   Text,
   TouchableOpacity,
   View,
-} from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
-import { supabase } from '../../lib/supabase';
+} from "react-native";
+import { useFocusEffect } from "@react-navigation/native";
+import { Ionicons } from "@expo/vector-icons";
+import { supabase } from "../../lib/supabase";
 
 interface RoomSummary {
   id: string;
-  status: 'empty' | 'occupied';
+  status: "empty" | "occupied";
 }
 
 interface InvoiceSummary {
@@ -31,6 +32,8 @@ interface Stats {
   occupiedRooms: number;
   revenue: number;
   repairCosts: number;
+  paidInvoices: number;
+  totalInvoices: number;
 }
 
 const INITIAL_STATS: Stats = {
@@ -38,18 +41,8 @@ const INITIAL_STATS: Stats = {
   occupiedRooms: 0,
   revenue: 0,
   repairCosts: 0,
-};
-
-const COLORS = {
-  navy: '#1E3A8A',
-  ink: '#0F172A',
-  muted: '#64748B',
-  bg: '#F8FAFC',
-  line: '#E2E8F0',
-  blue: '#2563EB',
-  green: '#15803D',
-  orange: '#C2410C',
-  red: '#B91C1C',
+  paidInvoices: 0,
+  totalInvoices: 0,
 };
 
 function toAmount(value: number | string | null) {
@@ -58,26 +51,36 @@ function toAmount(value: number | string | null) {
 }
 
 function formatCurrency(value: number) {
-  return `${Math.round(value).toLocaleString('vi-VN')} đ`;
+  return `${Math.round(value).toLocaleString("vi-VN")} đ`;
 }
 
-function StatCard({
+function MetricCard({
+  icon,
+  iconBg,
+  iconColor,
   label,
   value,
+  valueColor,
   detail,
-  color,
 }: {
+  icon: keyof typeof Ionicons.glyphMap;
+  iconBg: string;
+  iconColor: string;
   label: string;
   value: string;
-  detail?: string;
-  color: string;
+  valueColor: string;
+  detail: string;
 }) {
   return (
     <View style={styles.metricCard}>
-      <View style={[styles.metricAccent, { backgroundColor: color }]} />
+      <View style={[styles.iconBadge, { backgroundColor: iconBg }]}>
+        <Ionicons name={icon} size={18} color={iconColor} />
+      </View>
       <Text style={styles.metricLabel}>{label}</Text>
-      <Text style={[styles.metricValue, { color }]}>{value}</Text>
-      {detail ? <Text style={styles.metricDetail}>{detail}</Text> : null}
+      <Text style={[styles.metricValue, { color: valueColor }]} numberOfLines={1}>
+        {value}
+      </Text>
+      <Text style={styles.metricDetail}>{detail}</Text>
     </View>
   );
 }
@@ -90,50 +93,75 @@ export default function StatsScreen() {
 
   const loadStats = useCallback(async () => {
     try {
-      const { data: { user }, error: userError } = await supabase.auth.getUser();
+      const {
+        data: { user },
+        error: userError,
+      } = await supabase.auth.getUser();
       if (userError) throw userError;
-      if (!user) throw new Error('Không tìm thấy phiên đăng nhập. Hãy đăng nhập lại.');
+      if (!user) throw new Error("Không tìm thấy phiên đăng nhập. Hãy đăng nhập lại.");
 
       const { data: roomRows, error: roomError } = await supabase
-        .from('rooms')
-        .select('id, status')
-        .eq('landlord_id', user.id)
-        .eq('is_active', true);
+        .from("rooms")
+        .select("id, status")
+        .eq("landlord_id", user.id)
+        .eq("is_active", true);
       if (roomError) throw roomError;
 
       const rooms = (roomRows ?? []) as RoomSummary[];
-      const occupiedRooms = rooms.filter((room) => room.status === 'occupied').length;
-      const emptyRooms = rooms.filter((room) => room.status === 'empty').length;
+      const occupiedRooms = rooms.filter((room) => room.status === "occupied").length;
+      const emptyRooms = rooms.filter((room) => room.status === "empty").length;
       let revenue = 0;
       let repairCosts = 0;
+      let paidInvoices = 0;
+      let totalInvoices = 0;
 
       if (rooms.length > 0) {
         const roomIds = rooms.map((room) => room.id);
         const [invoiceResult, maintenanceResult] = await Promise.all([
-          supabase.from('invoices').select('total_amount, status').in('room_id', roomIds).eq('status', 'paid'),
-          supabase.from('maintenance').select('repair_cost').in('room_id', roomIds),
+          supabase.from("invoices").select("total_amount, status").in("room_id", roomIds),
+          supabase.from("maintenance").select("repair_cost").in("room_id", roomIds),
         ]);
         if (invoiceResult.error) throw invoiceResult.error;
         if (maintenanceResult.error) throw maintenanceResult.error;
 
-        revenue = ((invoiceResult.data ?? []) as InvoiceSummary[])
-          .reduce((sum, invoice) => sum + toAmount(invoice.total_amount), 0);
-        repairCosts = ((maintenanceResult.data ?? []) as MaintenanceSummary[])
-          .reduce((sum, item) => sum + toAmount(item.repair_cost), 0);
+        const invoices = (invoiceResult.data ?? []) as InvoiceSummary[];
+        totalInvoices = invoices.length;
+        const paidList = invoices.filter((inv) => inv.status === "paid");
+        paidInvoices = paidList.length;
+        revenue = paidList.reduce(
+          (sum, invoice) => sum + toAmount(invoice.total_amount),
+          0,
+        );
+        repairCosts = ((maintenanceResult.data ?? []) as MaintenanceSummary[]).reduce(
+          (sum, item) => sum + toAmount(item.repair_cost),
+          0,
+        );
       }
 
-      setStats({ emptyRooms, occupiedRooms, revenue, repairCosts });
+      setStats({
+        emptyRooms,
+        occupiedRooms,
+        revenue,
+        repairCosts,
+        paidInvoices,
+        totalInvoices,
+      });
       setLoadError(null);
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Không thể tải số liệu thống kê.';
+      const message =
+        error instanceof Error ? error.message : "Không thể tải số liệu thống kê.";
       setLoadError(message);
-      Alert.alert('Không tải được thống kê', message);
+      Alert.alert("Không tải được thống kê", message);
     } finally {
       setLoading(false);
     }
   }, []);
 
-  useFocusEffect(useCallback(() => { loadStats(); }, [loadStats]));
+  useFocusEffect(
+    useCallback(() => {
+      loadStats();
+    }, [loadStats]),
+  );
 
   const refresh = async () => {
     setRefreshing(true);
@@ -145,11 +173,20 @@ export default function StatsScreen() {
   };
 
   if (loading) {
-    return <View style={styles.center}><ActivityIndicator size="large" color={COLORS.navy} /></View>;
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator size="large" color="#1E3A8A" />
+      </View>
+    );
   }
 
   const totalRooms = stats.emptyRooms + stats.occupiedRooms;
-  const occupancy = totalRooms === 0 ? 0 : Math.round((stats.occupiedRooms / totalRooms) * 100);
+  const occupancy =
+    totalRooms === 0 ? 0 : Math.round((stats.occupiedRooms / totalRooms) * 100);
+  const collectionRate =
+    stats.totalInvoices === 0
+      ? 0
+      : Math.round((stats.paidInvoices / stats.totalInvoices) * 100);
   const net = stats.revenue - stats.repairCosts;
 
   return (
@@ -157,35 +194,87 @@ export default function StatsScreen() {
       style={styles.screen}
       contentContainerStyle={styles.content}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}
+      showsVerticalScrollIndicator={false}
     >
-      <Text style={styles.pageTitle}>Thống kê tổng quan</Text>
-      <Text style={styles.subtitle}>Tổng hợp hoạt động các phòng đang quản lý</Text>
-
       {loadError ? (
-        <TouchableOpacity style={styles.errorBox} onPress={loadStats} accessibilityRole="button">
+        <TouchableOpacity
+          style={styles.errorBox}
+          onPress={loadStats}
+          accessibilityRole="button"
+        >
           <Text style={styles.errorTitle}>Chưa tải đủ số liệu</Text>
           <Text style={styles.errorMessage}>{loadError}</Text>
           <Text style={styles.retryText}>Chạm để thử lại</Text>
         </TouchableOpacity>
       ) : null}
 
-      <View style={styles.cardsGrid}>
-        <StatCard
-          label="Phòng trọ"
-          value={String(totalRooms)}
-          detail={`${stats.occupiedRooms} đang thuê · ${stats.emptyRooms} còn trống`}
-          color={COLORS.blue}
-        />
-        <StatCard label="Doanh thu đã thu" value={formatCurrency(stats.revenue)} detail="Từ hóa đơn đã thanh toán" color={COLORS.green} />
-        <StatCard label="Chi phí sửa chữa" value={formatCurrency(stats.repairCosts)} detail="Tổng chi phí bảo trì đã ghi nhận" color={COLORS.orange} />
-        <StatCard label="Lợi nhuận ròng" value={formatCurrency(net)} detail="Doanh thu đã thu − chi phí sửa chữa" color={net < 0 ? COLORS.red : COLORS.navy} />
+      {/* Hero card Lợi nhuận ròng */}
+      <View style={styles.heroCard}>
+        <View style={styles.heroTop}>
+          <View style={styles.heroLabelRow}>
+            <View style={styles.heroIconWrap}>
+              <Ionicons name="wallet-outline" size={16} color="#FFFFFF" />
+            </View>
+            <Text style={styles.heroLabel}>Lợi nhuận ròng</Text>
+          </View>
+          <View style={styles.heroPill}>
+            <Text style={styles.heroPillText}>Tổng hợp</Text>
+          </View>
+        </View>
+        <Text style={[styles.heroValue, net < 0 && { color: "#FCA5A5" }]}>
+          {formatCurrency(net)}
+        </Text>
+        <Text style={styles.heroSub}>Doanh thu đã thu − chi phí sửa chữa</Text>
       </View>
 
+      {/* Lưới 2x2 chỉ số */}
+      <View style={styles.cardsGrid}>
+        <MetricCard
+          icon="cash-outline"
+          iconBg="#DCFCE7"
+          iconColor="#059669"
+          label="Doanh thu đã thu"
+          value={formatCurrency(stats.revenue)}
+          valueColor="#059669"
+          detail="Từ hóa đơn đã thanh toán"
+        />
+        <MetricCard
+          icon="construct-outline"
+          iconBg="#FEF3C7"
+          iconColor="#D97706"
+          label="Chi phí sửa chữa"
+          value={formatCurrency(stats.repairCosts)}
+          valueColor="#C2410C"
+          detail="Tổng chi phí bảo trì"
+        />
+        <MetricCard
+          icon="home-outline"
+          iconBg="#DBEAFE"
+          iconColor="#1E3A8A"
+          label="Tổng phòng"
+          value={`${totalRooms} phòng`}
+          valueColor="#1E3A8A"
+          detail={`${stats.occupiedRooms} đang thuê · ${stats.emptyRooms} còn trống`}
+        />
+        <MetricCard
+          icon="checkmark-done-circle-outline"
+          iconBg="#CCFBF1"
+          iconColor="#0F766E"
+          label="Tình trạng thu"
+          value={`${collectionRate}%`}
+          valueColor="#0F766E"
+          detail={`${stats.paidInvoices}/${stats.totalInvoices} hóa đơn đã đóng`}
+        />
+      </View>
+
+      {/* Thẻ tỷ lệ lấp đầy */}
       <View style={styles.occupancyCard}>
         <View style={styles.occupancyHeading}>
           <View>
             <Text style={styles.occupancyTitle}>Tỷ lệ lấp đầy</Text>
-            <Text style={styles.metricDetail}>{stats.occupiedRooms}/{totalRooms} phòng đang có người thuê</Text>
+            <Text style={styles.occupancySub}>
+              {stats.occupiedRooms}/{totalRooms} phòng đang có người thuê
+            </Text>
           </View>
           <Text style={styles.occupancyPercent}>{occupancy}%</Text>
         </View>
@@ -196,35 +285,136 @@ export default function StatsScreen() {
         >
           <View style={[styles.progressFill, { width: `${occupancy}%` }]} />
         </View>
-        {totalRooms === 0 ? <Text style={styles.metricDetail}>Thêm phòng để bắt đầu theo dõi tỷ lệ lấp đầy.</Text> : null}
+        {totalRooms === 0 ? (
+          <Text style={styles.emptyHint}>
+            Thêm phòng để bắt đầu theo dõi tỷ lệ lấp đầy.
+          </Text>
+        ) : null}
       </View>
 
-      <Text style={styles.footnote}>Số liệu được tính từ các phòng đang hoạt động, hóa đơn đã thanh toán và chi phí sự cố đã ghi nhận.</Text>
+      <Text style={styles.footnote}>
+        Số liệu được tổng hợp tự động từ các phòng đang hoạt động, hóa đơn đã thanh toán và chi phí sự cố đã ghi nhận.
+      </Text>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: COLORS.bg },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: COLORS.bg },
-  content: { padding: 16, paddingBottom: 28 },
-  pageTitle: { fontSize: 23, fontWeight: '800', color: COLORS.ink },
-  subtitle: { fontSize: 13, color: COLORS.muted, marginTop: 5, marginBottom: 16 },
-  cardsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  metricCard: { width: '48%', flexGrow: 1, minHeight: 132, borderRadius: 12, padding: 13, backgroundColor: '#FFF', borderWidth: 1, borderColor: COLORS.line, overflow: 'hidden' },
-  metricAccent: { position: 'absolute', top: 0, left: 0, right: 0, height: 4 },
-  metricLabel: { color: COLORS.muted, fontSize: 12, fontWeight: '700', marginTop: 3 },
-  metricValue: { fontSize: 20, fontWeight: '800', marginTop: 10 },
-  metricDetail: { color: COLORS.muted, fontSize: 11, lineHeight: 16, marginTop: 6 },
-  occupancyCard: { backgroundColor: '#FFF', borderWidth: 1, borderColor: COLORS.line, borderRadius: 12, padding: 15, marginTop: 12 },
-  occupancyHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  occupancyTitle: { color: COLORS.ink, fontSize: 16, fontWeight: '800' },
-  occupancyPercent: { color: COLORS.navy, fontSize: 22, fontWeight: '800' },
-  progressTrack: { height: 12, backgroundColor: '#DBEAFE', borderRadius: 10, overflow: 'hidden', marginTop: 14 },
-  progressFill: { height: '100%', backgroundColor: COLORS.blue, borderRadius: 10 },
-  footnote: { color: COLORS.muted, fontSize: 11, lineHeight: 16, marginTop: 14 },
-  errorBox: { backgroundColor: '#FEF2F2', borderColor: '#FECACA', borderWidth: 1, borderRadius: 10, padding: 12, marginBottom: 12 },
-  errorTitle: { color: COLORS.red, fontWeight: '800', fontSize: 14 },
-  errorMessage: { color: '#7F1D1D', fontSize: 12, marginTop: 4 },
-  retryText: { color: COLORS.navy, fontSize: 12, fontWeight: '800', marginTop: 8 },
+  screen: { flex: 1, backgroundColor: "#F1F5F9" },
+  center: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: "#F1F5F9",
+  },
+  content: { padding: 14, paddingBottom: 28 },
+  heroCard: {
+    backgroundColor: "#1E3A8A",
+    borderRadius: 16,
+    padding: 18,
+    marginBottom: 12,
+    shadowColor: "#1E3A8A",
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.22,
+    shadowRadius: 10,
+    elevation: 4,
+  },
+  heroTop: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 12,
+  },
+  heroLabelRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  heroIconWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: "rgba(255,255,255,0.18)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  heroLabel: { color: "#DBEAFE", fontSize: 14, fontWeight: "700" },
+  heroPill: {
+    backgroundColor: "rgba(255,255,255,0.16)",
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 20,
+  },
+  heroPillText: { color: "#E0E7FF", fontSize: 11, fontWeight: "700" },
+  heroValue: {
+    color: "#FFFFFF",
+    fontSize: 28,
+    fontWeight: "800",
+    letterSpacing: -0.3,
+  },
+  heroSub: { color: "#BFDBFE", fontSize: 12, marginTop: 6 },
+  cardsGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  metricCard: {
+    width: "48%",
+    flexGrow: 1,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+  },
+  iconBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: 10,
+  },
+  metricLabel: { color: "#64748B", fontSize: 12, fontWeight: "600" },
+  metricValue: { fontSize: 18, fontWeight: "800", marginTop: 4 },
+  metricDetail: { color: "#64748B", fontSize: 11, lineHeight: 15, marginTop: 4 },
+  occupancyCard: {
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    borderRadius: 14,
+    padding: 16,
+    marginTop: 12,
+  },
+  occupancyHeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  occupancyTitle: { color: "#0F172A", fontSize: 15, fontWeight: "800" },
+  occupancySub: { color: "#64748B", fontSize: 12, marginTop: 2 },
+  occupancyPercent: { color: "#1E3A8A", fontSize: 22, fontWeight: "800" },
+  progressTrack: {
+    height: 10,
+    backgroundColor: "#DBEAFE",
+    borderRadius: 99,
+    overflow: "hidden",
+    marginTop: 14,
+  },
+  progressFill: {
+    height: "100%",
+    backgroundColor: "#1E3A8A",
+    borderRadius: 99,
+  },
+  emptyHint: { color: "#64748B", fontSize: 12, marginTop: 8 },
+  footnote: {
+    color: "#64748B",
+    fontSize: 11,
+    lineHeight: 16,
+    marginTop: 12,
+    textAlign: "center",
+  },
+  errorBox: {
+    backgroundColor: "#FEF2F2",
+    borderColor: "#FECACA",
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 12,
+  },
+  errorTitle: { color: "#B91C1C", fontWeight: "800", fontSize: 14 },
+  errorMessage: { color: "#7F1D1D", fontSize: 12, marginTop: 4 },
+  retryText: { color: "#1E3A8A", fontSize: 12, fontWeight: "800", marginTop: 8 },
 });

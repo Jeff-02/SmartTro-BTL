@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -7,7 +7,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { NavigationContainer } from "@react-navigation/native";
+import { NavigationContainer, useFocusEffect } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import {
@@ -110,11 +110,35 @@ function TenantTabs() {
   );
 }
 
-function LandlordTabs() {
+function LandlordTabs({ navigation }: { navigation: any }) {
   const insets = useSafeAreaInsets();
   const bottomInset = Math.max(
     insets.bottom,
     Platform.OS === "android" ? 12 : 0,
+  );
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  const fetchUnreadCount = useCallback(async () => {
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) return;
+      const { count } = await supabase
+        .from("notifications")
+        .select("id", { count: "exact", head: true })
+        .eq("is_read", false)
+        .or(`user_id.eq.${user.id},user_id.is.null`);
+      setUnreadCount(count ?? 0);
+    } catch {
+      // Bỏ qua nếu mất mạng tạm thời
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      fetchUnreadCount();
+    }, [fetchUnreadCount]),
   );
 
   return (
@@ -133,6 +157,16 @@ function LandlordTabs() {
           fontSize: 17,
           color: "#0F172A",
         },
+        headerRight: () => (
+          <TouchableOpacity
+            style={styles.bellBtn}
+            onPress={() => navigation.navigate("LandlordNotifications")}
+            accessibilityLabel="Mở thông báo"
+          >
+            <Ionicons name="notifications-outline" size={22} color="#0F172A" />
+            {unreadCount > 0 && <View style={styles.bellDot} />}
+          </TouchableOpacity>
+        ),
         tabBarActiveTintColor: "#1E3A8A",
         tabBarInactiveTintColor: "#64748B",
         tabBarLabelStyle: {
@@ -160,8 +194,6 @@ function LandlordTabs() {
             iconName = focused ? "build" : "build-outline";
           } else if (route.name === "Stats") {
             iconName = focused ? "stats-chart" : "stats-chart-outline";
-          } else if (route.name === "Notifications") {
-            iconName = focused ? "notifications" : "notifications-outline";
           }
           return <Ionicons name={iconName} size={size} color={color} />;
         },
@@ -191,11 +223,6 @@ function LandlordTabs() {
         name="Stats"
         component={StatsScreen}
         options={{ title: "Thống kê" }}
-      />
-      <Tab.Screen
-        name="Notifications"
-        component={LandlordNotificationsScreen}
-        options={{ title: "Thông báo" }}
       />
     </Tab.Navigator>
   );
@@ -308,6 +335,17 @@ function RootNavigator() {
                 headerStyle: { backgroundColor: "#FFFFFF" },
               }}
             />
+            <Stack.Screen
+              name="LandlordNotifications"
+              component={LandlordNotificationsScreen}
+              options={{
+                headerShown: true,
+                title: "Thông báo",
+                headerTitleAlign: "center",
+                headerTintColor: "#0F172A",
+                headerStyle: { backgroundColor: "#FFFFFF" },
+              }}
+            />
           </>
         ) : (
           <>
@@ -345,6 +383,24 @@ const styles = StyleSheet.create({
     alignItems: "center",
     backgroundColor: "#F1F5F9",
     padding: 24,
+  },
+  bellBtn: {
+    marginRight: 14,
+    padding: 6,
+    borderRadius: 10,
+    backgroundColor: "#F1F5F9",
+    position: "relative",
+  },
+  bellDot: {
+    position: "absolute",
+    top: 5,
+    right: 6,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: "#DC2626",
+    borderWidth: 1.5,
+    borderColor: "#FFFFFF",
   },
   logoutBtn: {
     flexDirection: "row",

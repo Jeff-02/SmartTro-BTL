@@ -63,16 +63,11 @@ export default function LandlordBillsScreen() {
       if (userError) throw userError;
       if (!user) return;
 
-      let query = supabase
+      const { data, error } = await supabase
         .from('invoices')
         .select('*, rooms!inner(room_name, price, elec_price, water_price, internet_price, landlord_id)')
-        .eq('rooms.landlord_id', user.id);
-
-      if (filter !== 'all') {
-        query = query.eq('status', filter);
-      }
-
-      const { data, error } = await query.order('created_at', { ascending: false });
+        .eq('rooms.landlord_id', user.id)
+        .order('created_at', { ascending: false });
 
       if (error) throw error;
       if (data) {
@@ -85,7 +80,7 @@ export default function LandlordBillsScreen() {
     } finally {
       setLoading(false);
     }
-  }, [filter]);
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
@@ -179,6 +174,9 @@ export default function LandlordBillsScreen() {
   const pendingCount = invoices.filter((i) => i.status === 'pending').length;
   const paidCount = invoices.filter((i) => i.status === 'paid').length;
 
+  const filteredInvoices =
+    filter === 'all' ? invoices : invoices.filter((i) => i.status === filter);
+
   const filterTabs: { key: FilterStatus; label: string }[] = [
     { key: 'all', label: 'Tất cả' },
     { key: 'unpaid', label: `Chưa đóng (${unpaidCount})` },
@@ -216,7 +214,7 @@ export default function LandlordBillsScreen() {
       </View>
 
       <FlatList
-        data={invoices}
+        data={filteredInvoices}
         keyExtractor={(item) => item.id}
         contentContainerStyle={{ paddingBottom: 24 + insets.bottom }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
