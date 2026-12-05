@@ -12,6 +12,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../../lib/supabase';
 
@@ -22,6 +23,7 @@ interface AuthProps {
 }
 
 export default function RegisterScreen({ navigation }: AuthProps) {
+  const insets = useSafeAreaInsets();
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const emailInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const passwordInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
@@ -91,6 +93,26 @@ export default function RegisterScreen({ navigation }: AuthProps) {
       style={styles.screen}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
+      {/* Nút quay lại màn Welcome */}
+      <View
+        style={[
+          styles.topBar,
+          { paddingTop: Math.max(insets.top, 12) + 6 },
+        ]}
+      >
+        <TouchableOpacity
+          style={styles.backBtn}
+          activeOpacity={0.75}
+          onPress={() => {
+            Keyboard.dismiss();
+            navigation.navigate('Welcome');
+          }}
+        >
+          <Ionicons name="arrow-back" size={18} color="#1E3A8A" />
+          <Text style={styles.backBtnText}>Trang chủ</Text>
+        </TouchableOpacity>
+      </View>
+
       <ScrollView
         ref={scrollRef}
         contentContainerStyle={[
@@ -99,7 +121,7 @@ export default function RegisterScreen({ navigation }: AuthProps) {
             paddingBottom:
               Platform.OS === 'android' && keyboardHeight > 0
                 ? keyboardHeight + 28
-                : 28,
+                : Math.max(insets.bottom, 16) + 24,
           },
         ]}
         keyboardShouldPersistTaps="handled"
@@ -121,7 +143,7 @@ export default function RegisterScreen({ navigation }: AuthProps) {
             <Ionicons name="person-outline" size={19} color="#64748B" />
             <TextInput
               style={styles.input}
-              placeholder="Nguyễn Văn A"
+              placeholder="Nhập họ và tên"
               placeholderTextColor="#94A3B8"
               returnKeyType="next"
               value={fullName}
@@ -137,7 +159,7 @@ export default function RegisterScreen({ navigation }: AuthProps) {
             <TextInput
               ref={emailInputRef}
               style={styles.input}
-              placeholder="nhapemail@gmail.com"
+              placeholder="Nhập địa chỉ email"
               placeholderTextColor="#94A3B8"
               autoCapitalize="none"
               keyboardType="email-address"
@@ -198,12 +220,39 @@ export default function RegisterScreen({ navigation }: AuthProps) {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#F1F5F9' },
+  screen: { flex: 1, backgroundColor: '#F8FAFC' },
+  topBar: {
+    paddingHorizontal: 18,
+    paddingBottom: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  backBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 4,
+    elevation: 1,
+  },
+  backBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#1E3A8A',
+  },
   scrollContent: {
     flexGrow: 1,
     justifyContent: 'center',
     paddingHorizontal: 20,
-    paddingTop: 24,
+    paddingTop: 12,
   },
   brandSection: {
     alignItems: 'center',
@@ -236,7 +285,7 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 16,
+    borderRadius: 18,
     padding: 20,
     borderWidth: 1,
     borderColor: '#E2E8F0',
