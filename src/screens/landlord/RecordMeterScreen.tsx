@@ -30,6 +30,8 @@ interface Room {
   status: 'empty' | 'occupied';
 }
 
+const VALID_METER_REGEX = /^\d+(\.\d+)?$/;
+
 export default function RecordMeterScreen() {
   const insets = useSafeAreaInsets();
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -158,6 +160,7 @@ export default function RecordMeterScreen() {
             quality: 0.6,
           })
         : await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
             allowsEditing: true,
             quality: 0.6,
           });
@@ -175,9 +178,9 @@ export default function RecordMeterScreen() {
   const calculateTotal = () => {
     if (!selectedRoom) return 0;
     const eOld = Number(elecOld) || 0;
-    const eNew = Number(elecNew) || 0;
+    const eNew = VALID_METER_REGEX.test(elecNew.trim()) ? Number(elecNew.trim()) : eOld;
     const wOld = Number(waterOld) || 0;
-    const wNew = Number(waterNew) || 0;
+    const wNew = VALID_METER_REGEX.test(waterNew.trim()) ? Number(waterNew.trim()) : wOld;
 
     const eDiff = Math.max(0, eNew - eOld);
     const wDiff = Math.max(0, wNew - wOld);
@@ -197,15 +200,26 @@ export default function RecordMeterScreen() {
       return;
     }
 
-    const eOld = Number(elecOld) || 0;
-    const eNew = Number(elecNew) || 0;
-    const wOld = Number(waterOld) || 0;
-    const wNew = Number(waterNew) || 0;
+    const cleanElec = elecNew.trim();
+    const cleanWater = waterNew.trim();
 
-    if (!elecNew.trim() || !waterNew.trim()) {
+    if (!cleanElec || !cleanWater) {
       Alert.alert('Thiếu thông tin', 'Vui lòng nhập chỉ số điện và nước mới');
       return;
     }
+
+    if (!VALID_METER_REGEX.test(cleanElec) || !VALID_METER_REGEX.test(cleanWater)) {
+      Alert.alert(
+        'Sai định dạng số',
+        'Chỉ số điện và nước phải là số không âm hợp lệ (VD: 1250)'
+      );
+      return;
+    }
+
+    const eOld = Number(elecOld) || 0;
+    const eNew = Number(cleanElec);
+    const wOld = Number(waterOld) || 0;
+    const wNew = Number(cleanWater);
 
     if (eNew < eOld) {
       Alert.alert('Sai chỉ số', 'Chỉ số điện mới không được nhỏ hơn chỉ số cũ');
@@ -222,6 +236,11 @@ export default function RecordMeterScreen() {
       let meterImgPath: string | null = null;
       if (imageUri) {
         meterImgPath = await uploadImage(imageUri, 'meters');
+        if (!meterImgPath) {
+          throw new Error(
+            'Không thể tải ảnh đồng hồ lên hệ thống. Vui lòng thử lại hoặc bỏ chọn ảnh.'
+          );
+        }
       }
 
       const totalAmount = calculateTotal();
@@ -286,8 +305,14 @@ export default function RecordMeterScreen() {
   }
 
   const totalAmount = calculateTotal();
-  const eUsage = Math.max(0, (Number(elecNew) || 0) - (Number(elecOld) || 0));
-  const wUsage = Math.max(0, (Number(waterNew) || 0) - (Number(waterOld) || 0));
+  const parsedElecNew = VALID_METER_REGEX.test(elecNew.trim())
+    ? Number(elecNew.trim())
+    : Number(elecOld) || 0;
+  const parsedWaterNew = VALID_METER_REGEX.test(waterNew.trim())
+    ? Number(waterNew.trim())
+    : Number(waterOld) || 0;
+  const eUsage = Math.max(0, parsedElecNew - (Number(elecOld) || 0));
+  const wUsage = Math.max(0, parsedWaterNew - (Number(waterOld) || 0));
 
   return (
     <KeyboardAvoidingView
@@ -360,7 +385,7 @@ export default function RecordMeterScreen() {
                   <TextInput
                     style={styles.input}
                     value={elecNew}
-                    onChangeText={setElecNew}
+                    onChangeText={(text) => setElecNew(text.replace(/[^0-9.]/g, ''))}
                     keyboardType="numeric"
                     placeholder="Nhập số mới"
                     placeholderTextColor="#94A3B8"
@@ -389,7 +414,7 @@ export default function RecordMeterScreen() {
                   <TextInput
                     style={styles.input}
                     value={waterNew}
-                    onChangeText={setWaterNew}
+                    onChangeText={(text) => setWaterNew(text.replace(/[^0-9.]/g, ''))}
                     keyboardType="numeric"
                     placeholder="Nhập số mới"
                     placeholderTextColor="#94A3B8"

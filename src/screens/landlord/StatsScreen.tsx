@@ -16,6 +16,7 @@ import { supabase } from "../../lib/supabase";
 interface RoomSummary {
   id: string;
   status: "empty" | "occupied";
+  is_active: boolean | null;
 }
 
 interface InvoiceSummary {
@@ -102,24 +103,35 @@ export default function StatsScreen() {
 
       const { data: roomRows, error: roomError } = await supabase
         .from("rooms")
-        .select("id, status")
-        .eq("landlord_id", user.id)
-        .eq("is_active", true);
+        .select("id, status, is_active")
+        .eq("landlord_id", user.id);
       if (roomError) throw roomError;
 
-      const rooms = (roomRows ?? []) as RoomSummary[];
-      const occupiedRooms = rooms.filter((room) => room.status === "occupied").length;
-      const emptyRooms = rooms.filter((room) => room.status === "empty").length;
+      const allRooms = (roomRows ?? []) as RoomSummary[];
+      const activeRooms = allRooms.filter((room) => room.is_active !== false);
+      const occupiedRooms = activeRooms.filter(
+        (room) => room.status === "occupied",
+      ).length;
+      const emptyRooms = activeRooms.filter(
+        (room) => room.status === "empty",
+      ).length;
+
       let revenue = 0;
       let repairCosts = 0;
       let paidInvoices = 0;
       let totalInvoices = 0;
 
-      if (rooms.length > 0) {
-        const roomIds = rooms.map((room) => room.id);
+      if (allRooms.length > 0) {
+        const allRoomIds = allRooms.map((room) => room.id);
         const [invoiceResult, maintenanceResult] = await Promise.all([
-          supabase.from("invoices").select("total_amount, status").in("room_id", roomIds),
-          supabase.from("maintenance").select("repair_cost").in("room_id", roomIds),
+          supabase
+            .from("invoices")
+            .select("total_amount, status")
+            .in("room_id", allRoomIds),
+          supabase
+            .from("maintenance")
+            .select("repair_cost")
+            .in("room_id", allRoomIds),
         ]);
         if (invoiceResult.error) throw invoiceResult.error;
         if (maintenanceResult.error) throw maintenanceResult.error;
@@ -208,7 +220,6 @@ export default function StatsScreen() {
         </TouchableOpacity>
       ) : null}
 
-      {/* Hero card Lợi nhuận ròng */}
       <View style={styles.heroCard}>
         <View style={styles.heroTop}>
           <View style={styles.heroLabelRow}>
@@ -227,7 +238,6 @@ export default function StatsScreen() {
         <Text style={styles.heroSub}>Doanh thu đã thu − chi phí sửa chữa</Text>
       </View>
 
-      {/* Lưới 2x2 chỉ số */}
       <View style={styles.cardsGrid}>
         <MetricCard
           icon="cash-outline"
@@ -251,7 +261,7 @@ export default function StatsScreen() {
           icon="home-outline"
           iconBg="#DBEAFE"
           iconColor="#1E3A8A"
-          label="Tổng phòng"
+          label="Phòng hoạt động"
           value={`${totalRooms} phòng`}
           valueColor="#1E3A8A"
           detail={`${stats.occupiedRooms} đang thuê · ${stats.emptyRooms} còn trống`}
@@ -267,7 +277,6 @@ export default function StatsScreen() {
         />
       </View>
 
-      {/* Thẻ tỷ lệ lấp đầy */}
       <View style={styles.occupancyCard}>
         <View style={styles.occupancyHeading}>
           <View>
@@ -293,7 +302,7 @@ export default function StatsScreen() {
       </View>
 
       <Text style={styles.footnote}>
-        Số liệu được tổng hợp tự động từ các phòng đang hoạt động, hóa đơn đã thanh toán và chi phí sự cố đã ghi nhận.
+        Doanh thu và chi phí sửa chữa giữ nguyên lịch sử của cả các phòng đã ngừng hoạt động.
       </Text>
     </ScrollView>
   );

@@ -107,15 +107,15 @@ export default function NotificationsScreen({
         item.id === notification.id ? { ...item, is_read: true } : item,
       ),
     );
-    let updateQuery = supabase
+    // Thông báo chung (user_id === null) chỉ đánh dấu đọc cục bộ, không ghi đè dòng dùng chung
+    if (notification.user_id === null) return;
+
+    const { error } = await supabase
       .from("notifications")
       .update({ is_read: true })
-      .eq("id", notification.id);
-    updateQuery =
-      notification.user_id === null
-        ? updateQuery.is("user_id", null)
-        : updateQuery.eq("user_id", notification.user_id);
-    const { error } = await updateQuery;
+      .eq("id", notification.id)
+      .eq("user_id", notification.user_id);
+
     if (error) {
       setNotifications((current) =>
         current.map((item) =>

@@ -3,8 +3,10 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Image,
   Keyboard,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   RefreshControl,
   ScrollView,
@@ -31,6 +33,10 @@ export interface TenantRoom {
   invite_code: string;
   contract_end: string | null;
   deposit: number;
+  image_url?: string | null;
+  address?: string | null;
+  district?: string | null;
+  area?: number | null;
 }
 
 export interface TenantInvoice {
@@ -66,6 +72,12 @@ export default function TenantHomeScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [joining, setJoining] = useState(false);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [brokenImg, setBrokenImg] = useState(false);
+
+  const [reviewModalVisible, setReviewModalVisible] = useState(false);
+  const [rating, setRating] = useState(5);
+  const [comment, setComment] = useState("");
+  const [submittingReview, setSubmittingReview] = useState(false);
 
   useEffect(() => {
     const showSub = Keyboard.addListener("keyboardDidShow", (e) => {
@@ -123,6 +135,7 @@ export default function TenantHomeScreen() {
         if (invErr) throw invErr;
 
         setRoom((roomData as TenantRoom) || null);
+        setBrokenImg(false);
         setInvoices((invData as TenantInvoice[]) || []);
       } else {
         setRoom(null);
@@ -196,6 +209,42 @@ export default function TenantHomeScreen() {
       Alert.alert("Lỗi", message);
     } finally {
       setJoining(false);
+    }
+  };
+
+  const handleSubmitReview = async () => {
+    Keyboard.dismiss();
+    if (!room) return;
+    if (!comment.trim()) {
+      Alert.alert("Thiếu nội dung", "Vui lòng nhập nhận xét của bạn.");
+      return;
+    }
+
+    setSubmittingReview(true);
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) throw new Error("Phiên đăng nhập hết hạn");
+
+      const { error } = await supabase.from("reviews").insert({
+        room_id: room.id,
+        tenant_id: user.id,
+        rating,
+        comment: comment.trim(),
+      });
+      if (error) throw error;
+
+      setReviewModalVisible(false);
+      setComment("");
+      setRating(5);
+      Alert.alert("Cảm ơn bạn", "Đánh giá phòng của bạn đã được gửi tới chủ trọ!");
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Không thể gửi đánh giá";
+      Alert.alert("Lỗi", message);
+    } finally {
+      setSubmittingReview(false);
     }
   };
 
@@ -274,100 +323,123 @@ export default function TenantHomeScreen() {
                 </>
               )}
             </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.logoutLink}
-              onPress={() => supabase.auth.signOut()}
-            >
-              <Ionicons name="log-out-outline" size={16} color="#DC2626" />
-              <Text style={styles.logoutLinkText}>Đăng xuất</Text>
-            </TouchableOpacity>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
     );
   }
 
+  const hasRoomImage = Boolean(room.image_url) && !brokenImg;
+  const locationText = room.address || room.district || null;
+
   return (
     <View style={styles.container}>
-      {/* Thẻ thông tin phòng & hợp đồng */}
-      <View style={styles.roomCard}>
-        <View style={styles.rowBetween}>
-          <View style={styles.roomNameRow}>
-            <View style={styles.roomIconBadge}>
-              <Ionicons name="home" size={16} color="#FFFFFF" />
-            </View>
-            <Text style={styles.roomTitle}>{room.room_name}</Text>
-          </View>
-          <TouchableOpacity
-            style={styles.logoutPill}
-            onPress={() => supabase.auth.signOut()}
-          >
-            <Ionicons name="log-out-outline" size={14} color="#FEE2E2" />
-            <Text style={styles.logoutPillText}>Đăng xuất</Text>
-          </TouchableOpacity>
-        </View>
-
-        <Text style={styles.roomPrice}>
-          {Number(room.price).toLocaleString("vi-VN")}đ
-          <Text style={styles.roomPriceUnit}> / tháng</Text>
-        </Text>
-
-        <View style={styles.metaGrid}>
-          <View style={styles.metaRow}>
-            <View style={styles.metaCell}>
-              <Text style={styles.metaLabel}>Điện</Text>
-              <Text style={styles.metaValue}>
-                {Number(room.elec_price).toLocaleString("vi-VN")}đ/kWh
-              </Text>
-            </View>
-            <View style={styles.metaCell}>
-              <Text style={styles.metaLabel}>Nước</Text>
-              <Text style={styles.metaValue}>
-                {Number(room.water_price).toLocaleString("vi-VN")}đ/m³
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.metaRow}>
-            <View style={styles.metaCell}>
-              <Text style={styles.metaLabel}>Internet</Text>
-              <Text style={styles.metaValue}>
-                {Number(room.internet_price).toLocaleString("vi-VN")}đ
-              </Text>
-            </View>
-            <View style={styles.metaCell}>
-              <Text style={styles.metaLabel}>Tiền cọc</Text>
-              <Text style={styles.metaValue}>
-                {Number(room.deposit || 0).toLocaleString("vi-VN")}đ
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.contractLine}>
-            <Ionicons name="calendar-outline" size={13} color="#BFDBFE" />
-            <Text style={styles.contractLabel}>Hạn hợp đồng:</Text>
-            <Text style={styles.contractValue}>
-              {room.contract_end || "Chưa cập nhật"}
-            </Text>
-          </View>
-        </View>
-      </View>
-
-      {/* Lịch sử hóa đơn */}
-      <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>
-          Lịch sử hóa đơn ({invoices.length})
-        </Text>
-        <Text style={styles.sectionHint}>Kéo xuống để làm mới</Text>
-      </View>
-
       <FlatList
         data={invoices}
         keyExtractor={(item) => item.id}
+        showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: 24 + insets.bottom }}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+        }
+        ListHeaderComponent={
+          <View>
+            {/* Thẻ thông tin phòng & hợp đồng */}
+            <View style={styles.roomCard}>
+              {hasRoomImage && (
+                <Image
+                  source={{ uri: room.image_url! }}
+                  style={styles.roomBannerImg}
+                  resizeMode="cover"
+                  onError={() => setBrokenImg(true)}
+                />
+              )}
+
+              <View style={styles.roomCardBody}>
+                <View style={styles.rowBetween}>
+                  <View style={styles.roomNameRow}>
+                    <View style={styles.roomIconBadge}>
+                      <Ionicons name="home" size={16} color="#FFFFFF" />
+                    </View>
+                    <Text style={styles.roomTitle} numberOfLines={1}>
+                      {room.room_name}
+                    </Text>
+                  </View>
+
+                  <TouchableOpacity
+                    style={styles.reviewPill}
+                    onPress={() => setReviewModalVisible(true)}
+                  >
+                    <Ionicons name="star" size={13} color="#FDE047" />
+                    <Text style={styles.reviewPillText}>Đánh giá</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {locationText && (
+                  <View style={styles.locationLine}>
+                    <Ionicons name="location-outline" size={13} color="#BFDBFE" />
+                    <Text style={styles.locationText} numberOfLines={1}>
+                      {room.area ? `${room.area}m² • ` : ""}
+                      {locationText}
+                    </Text>
+                  </View>
+                )}
+
+                <Text style={styles.roomPrice}>
+                  {Number(room.price).toLocaleString("vi-VN")}đ
+                  <Text style={styles.roomPriceUnit}> / tháng</Text>
+                </Text>
+
+                <View style={styles.metaGrid}>
+                  <View style={styles.metaRow}>
+                    <View style={styles.metaCell}>
+                      <Text style={styles.metaLabel}>Điện</Text>
+                      <Text style={styles.metaValue}>
+                        {Number(room.elec_price).toLocaleString("vi-VN")}đ/kWh
+                      </Text>
+                    </View>
+                    <View style={styles.metaCell}>
+                      <Text style={styles.metaLabel}>Nước</Text>
+                      <Text style={styles.metaValue}>
+                        {Number(room.water_price).toLocaleString("vi-VN")}đ/m³
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.metaRow}>
+                    <View style={styles.metaCell}>
+                      <Text style={styles.metaLabel}>Internet</Text>
+                      <Text style={styles.metaValue}>
+                        {Number(room.internet_price).toLocaleString("vi-VN")}đ
+                      </Text>
+                    </View>
+                    <View style={styles.metaCell}>
+                      <Text style={styles.metaLabel}>Tiền cọc</Text>
+                      <Text style={styles.metaValue}>
+                        {Number(room.deposit || 0).toLocaleString("vi-VN")}đ
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.contractLine}>
+                    <Ionicons name="calendar-outline" size={13} color="#BFDBFE" />
+                    <Text style={styles.contractLabel}>Hạn hợp đồng:</Text>
+                    <Text style={styles.contractValue}>
+                      {room.contract_end || "Chưa cập nhật"}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+            </View>
+
+            {/* Tiêu đề lịch sử hóa đơn */}
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>
+                Lịch sử hóa đơn ({invoices.length})
+              </Text>
+              <Text style={styles.sectionHint}>Kéo xuống để làm mới</Text>
+            </View>
+          </View>
         }
         ListEmptyComponent={
           <View style={styles.emptyBox}>
@@ -425,6 +497,77 @@ export default function TenantHomeScreen() {
           );
         }}
       />
+
+      {/* Modal đánh giá phòng đang ở */}
+      <Modal
+        visible={reviewModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setReviewModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+        >
+          <View
+            style={[
+              styles.modalCard,
+              { paddingBottom: 16 + Math.max(insets.bottom, 16) },
+            ]}
+          >
+            <View style={styles.rowBetween}>
+              <Text style={styles.modalTitle}>Đánh giá {room.room_name}</Text>
+              <TouchableOpacity onPress={() => setReviewModalVisible(false)}>
+                <Ionicons name="close" size={22} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.modalSub}>
+              Chọn số sao và chia sẻ trải nghiệm sinh hoạt tại phòng trọ:
+            </Text>
+
+            <View style={styles.starPickRow}>
+              {[1, 2, 3, 4, 5].map((s) => (
+                <TouchableOpacity key={s} onPress={() => setRating(s)}>
+                  <Ionicons
+                    name={s <= rating ? "star" : "star-outline"}
+                    size={30}
+                    color={s <= rating ? "#F59E0B" : "#CBD5E1"}
+                  />
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <TextInput
+              style={styles.reviewInput}
+              value={comment}
+              onChangeText={setComment}
+              placeholder="VD: Phòng thoáng mát, điện nước ổn định, chủ trọ nhiệt tình..."
+              placeholderTextColor="#94A3B8"
+              multiline
+              textAlignVertical="top"
+            />
+
+            <View style={styles.modalBtns}>
+              <TouchableOpacity
+                style={styles.cancelBtn}
+                onPress={() => setReviewModalVisible(false)}
+              >
+                <Text style={styles.cancelBtnText}>Hủy</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.saveBtn, submittingReview && styles.disabledBtn]}
+                onPress={handleSubmitReview}
+                disabled={submittingReview}
+              >
+                <Text style={styles.saveBtnText}>
+                  {submittingReview ? "Đang gửi..." : "Gửi đánh giá"}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </View>
   );
 }
@@ -442,15 +585,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingTop: 12,
   },
-  joinScreen: {
-    flex: 1,
-    backgroundColor: "#F1F5F9",
-  },
-  joinContainer: {
-    flexGrow: 1,
-    justifyContent: "center",
-    padding: 20,
-  },
+  joinScreen: { flex: 1, backgroundColor: "#F1F5F9" },
+  joinContainer: { flexGrow: 1, justifyContent: "center", padding: 20 },
   joinCard: {
     backgroundColor: "#FFFFFF",
     borderRadius: 18,
@@ -507,18 +643,10 @@ const styles = StyleSheet.create({
   },
   joinBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 15 },
   disabledBtn: { opacity: 0.6 },
-  logoutLink: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    marginTop: 18,
-    paddingVertical: 6,
-  },
-  logoutLinkText: { color: "#DC2626", fontWeight: "700", fontSize: 13 },
   roomCard: {
     backgroundColor: "#1E3A8A",
     borderRadius: 16,
-    padding: 16,
+    overflow: "hidden",
     marginBottom: 14,
     shadowColor: "#1E3A8A",
     shadowOffset: { width: 0, height: 6 },
@@ -526,12 +654,26 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     elevation: 4,
   },
+  roomBannerImg: {
+    width: "100%",
+    height: 135,
+    backgroundColor: "#334155",
+  },
+  roomCardBody: {
+    padding: 16,
+  },
   rowBetween: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
+    gap: 8,
   },
-  roomNameRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  roomNameRow: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
   roomIconBadge: {
     width: 28,
     height: 28,
@@ -540,22 +682,29 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  roomTitle: { fontSize: 19, fontWeight: "800", color: "#FFFFFF" },
-  logoutPill: {
+  roomTitle: { flex: 1, fontSize: 18, fontWeight: "800", color: "#FFFFFF" },
+  reviewPill: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    backgroundColor: "rgba(239, 68, 68, 0.25)",
+    backgroundColor: "rgba(255, 255, 255, 0.16)",
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 20,
   },
-  logoutPillText: { color: "#FEE2E2", fontSize: 12, fontWeight: "700" },
+  reviewPillText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
+  locationLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    marginTop: 8,
+  },
+  locationText: { flex: 1, color: "#DBEAFE", fontSize: 12 },
   roomPrice: {
-    fontSize: 23,
+    fontSize: 22,
     fontWeight: "800",
     color: "#FFFFFF",
-    marginTop: 10,
+    marginTop: 8,
   },
   roomPriceUnit: { fontSize: 13, fontWeight: "500", color: "#BFDBFE" },
   metaGrid: {
@@ -588,7 +737,7 @@ const styles = StyleSheet.create({
   },
   sectionTitle: { fontSize: 15, fontWeight: "700", color: "#0F172A" },
   sectionHint: { fontSize: 11, color: "#64748B" },
-  emptyBox: { alignItems: "center", marginTop: 42, paddingHorizontal: 24 },
+  emptyBox: { alignItems: "center", marginTop: 32, paddingHorizontal: 24 },
   emptyTitle: {
     fontSize: 16,
     fontWeight: "700",
@@ -629,4 +778,54 @@ const styles = StyleSheet.create({
     alignItems: "flex-end",
   },
   invAction: { fontSize: 12, fontWeight: "700", color: "#1E3A8A" },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.5)",
+    justifyContent: "flex-end",
+  },
+  modalCard: {
+    backgroundColor: "#FFFFFF",
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    paddingHorizontal: 20,
+    paddingTop: 18,
+  },
+  modalTitle: { fontSize: 17, fontWeight: "800", color: "#0F172A" },
+  modalSub: { fontSize: 13, color: "#64748B", marginTop: 6, marginBottom: 12 },
+  starPickRow: {
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 10,
+    marginBottom: 14,
+  },
+  reviewInput: {
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1,
+    borderColor: "#CBD5E1",
+    borderRadius: 12,
+    padding: 12,
+    height: 96,
+    fontSize: 14,
+    color: "#0F172A",
+    marginBottom: 14,
+  },
+  modalBtns: { flexDirection: "row", gap: 10 },
+  cancelBtn: {
+    flex: 1,
+    height: 46,
+    borderRadius: 10,
+    backgroundColor: "#F1F5F9",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  cancelBtnText: { fontWeight: "700", color: "#475569" },
+  saveBtn: {
+    flex: 2,
+    height: 46,
+    borderRadius: 10,
+    backgroundColor: "#1E3A8A",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  saveBtnText: { fontWeight: "700", color: "#FFFFFF", fontSize: 15 },
 });

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Platform,
   StyleSheet,
   Text,
@@ -26,6 +27,8 @@ import BankSettingScreen from "../screens/landlord/BankSettingScreen";
 import RecordMeterScreen from "../screens/landlord/RecordMeterScreen";
 import LandlordBillsScreen from "../screens/landlord/LandlordBillsScreen";
 import StatsScreen from "../screens/landlord/StatsScreen";
+import LandlordReviewsScreen from "../screens/landlord/LandlordReviewsScreen";
+import FindRoomsScreen from "../screens/tenant/FindRoomsScreen";
 import TenantHomeScreen from "../screens/tenant/TenantHomeScreen";
 import InvoiceDetailScreen from "../screens/tenant/InvoiceDetailScreen";
 import MaintenanceScreen from "../screens/maintenance/MaintenanceScreen";
@@ -40,6 +43,19 @@ const LandlordNotificationsScreen = () => (
 );
 const TenantMaintenanceScreen = () => <MaintenanceScreen role="tenant" />;
 const TenantNotificationsScreen = () => <NotificationsScreen role="tenant" />;
+
+function confirmLogout() {
+  Alert.alert("Đăng xuất", "Bạn có chắc muốn đăng xuất khỏi tài khoản?", [
+    { text: "Hủy", style: "cancel" },
+    {
+      text: "Đăng xuất",
+      style: "destructive",
+      onPress: () => {
+        supabase.auth.signOut();
+      },
+    },
+  ]);
+}
 
 function TenantTabs() {
   const insets = useSafeAreaInsets();
@@ -64,6 +80,17 @@ function TenantTabs() {
           fontSize: 17,
           color: "#0F172A",
         },
+        headerRight: () => (
+          <View style={styles.headerActions}>
+            <TouchableOpacity
+              style={styles.headerLogoutBtn}
+              onPress={confirmLogout}
+              accessibilityLabel="Đăng xuất"
+            >
+              <Ionicons name="log-out-outline" size={21} color="#DC2626" />
+            </TouchableOpacity>
+          </View>
+        ),
         tabBarActiveTintColor: "#1E3A8A",
         tabBarInactiveTintColor: "#64748B",
         tabBarLabelStyle: {
@@ -80,8 +107,10 @@ function TenantTabs() {
           paddingBottom: bottomInset,
         },
         tabBarIcon: ({ focused, color, size }) => {
-          let iconName: keyof typeof Ionicons.glyphMap = "home-outline";
-          if (route.name === "TenantHome") {
+          let iconName: keyof typeof Ionicons.glyphMap = "search-outline";
+          if (route.name === "FindRooms") {
+            iconName = focused ? "search" : "search-outline";
+          } else if (route.name === "TenantHome") {
             iconName = focused ? "home" : "home-outline";
           } else if (route.name === "TenantMaintenance") {
             iconName = focused ? "build" : "build-outline";
@@ -93,9 +122,14 @@ function TenantTabs() {
       })}
     >
       <Tab.Screen
+        name="FindRooms"
+        component={FindRoomsScreen}
+        options={{ title: "Tìm trọ" }}
+      />
+      <Tab.Screen
         name="TenantHome"
         component={TenantHomeScreen}
-        options={{ title: "Trang chủ" }}
+        options={{ title: "Phòng tôi" }}
       />
       <Tab.Screen
         name="TenantMaintenance"
@@ -129,7 +163,7 @@ function LandlordTabs({ navigation }: { navigation: any }) {
         .from("notifications")
         .select("id", { count: "exact", head: true })
         .eq("is_read", false)
-        .or(`user_id.eq.${user.id},user_id.is.null`);
+        .eq("user_id", user.id);
       setUnreadCount(count ?? 0);
     } catch {
       // Bỏ qua nếu mất mạng tạm thời
@@ -159,14 +193,32 @@ function LandlordTabs({ navigation }: { navigation: any }) {
           color: "#0F172A",
         },
         headerRight: () => (
-          <TouchableOpacity
-            style={styles.bellBtn}
-            onPress={() => navigation.navigate("LandlordNotifications")}
-            accessibilityLabel="Mở thông báo"
-          >
-            <Ionicons name="notifications-outline" size={22} color="#0F172A" />
-            {unreadCount > 0 && <View style={styles.bellDot} />}
-          </TouchableOpacity>
+          <View style={styles.headerActions}>
+            <TouchableOpacity
+              style={styles.starBtn}
+              onPress={() => navigation.navigate("LandlordReviews")}
+              accessibilityLabel="Xem đánh giá phòng"
+            >
+              <Ionicons name="star-outline" size={20} color="#D97706" />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.bellBtn}
+              onPress={() => navigation.navigate("LandlordNotifications")}
+              accessibilityLabel="Mở thông báo"
+            >
+              <Ionicons name="notifications-outline" size={21} color="#0F172A" />
+              {unreadCount > 0 && <View style={styles.bellDot} />}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.headerLogoutBtn}
+              onPress={confirmLogout}
+              accessibilityLabel="Đăng xuất"
+            >
+              <Ionicons name="log-out-outline" size={21} color="#DC2626" />
+            </TouchableOpacity>
+          </View>
         ),
         tabBarActiveTintColor: "#1E3A8A",
         tabBarInactiveTintColor: "#64748B",
@@ -338,6 +390,17 @@ function RootNavigator() {
               }}
             />
             <Stack.Screen
+              name="LandlordReviews"
+              component={LandlordReviewsScreen}
+              options={{
+                headerShown: true,
+                title: "Đánh giá phòng trọ",
+                headerTitleAlign: "center",
+                headerTintColor: "#0F172A",
+                headerStyle: { backgroundColor: "#FFFFFF" },
+              }}
+            />
+            <Stack.Screen
               name="LandlordNotifications"
               component={LandlordNotificationsScreen}
               options={{
@@ -386,12 +449,27 @@ const styles = StyleSheet.create({
     backgroundColor: "#F1F5F9",
     padding: 24,
   },
-  bellBtn: {
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
     marginRight: 14,
-    padding: 6,
+  },
+  starBtn: {
+    padding: 7,
+    borderRadius: 10,
+    backgroundColor: "#FEF3C7",
+  },
+  bellBtn: {
+    padding: 7,
     borderRadius: 10,
     backgroundColor: "#F1F5F9",
     position: "relative",
+  },
+  headerLogoutBtn: {
+    padding: 7,
+    borderRadius: 10,
+    backgroundColor: "#FEF2F2",
   },
   bellDot: {
     position: "absolute",

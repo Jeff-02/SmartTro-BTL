@@ -19,6 +19,8 @@ import { supabase } from '../../lib/supabase';
 interface AuthProps {
   navigation: {
     navigate: (screen: string) => void;
+    goBack: () => void;
+    canGoBack: () => boolean;
   };
 }
 
@@ -93,7 +95,11 @@ export default function LoginScreen({ navigation }: AuthProps) {
           activeOpacity={0.75}
           onPress={() => {
             Keyboard.dismiss();
-            navigation.navigate('Welcome');
+            if (navigation.canGoBack()) {
+              navigation.goBack();
+            } else {
+              navigation.navigate('Welcome');
+            }
           }}
         >
           <Ionicons name="arrow-back" size={18} color="#1E3A8A" />
