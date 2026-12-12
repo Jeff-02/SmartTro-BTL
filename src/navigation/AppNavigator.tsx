@@ -28,11 +28,13 @@ import RecordMeterScreen from "../screens/landlord/RecordMeterScreen";
 import LandlordBillsScreen from "../screens/landlord/LandlordBillsScreen";
 import StatsScreen from "../screens/landlord/StatsScreen";
 import LandlordReviewsScreen from "../screens/landlord/LandlordReviewsScreen";
+import LandlordAppointmentsScreen from "../screens/landlord/LandlordAppointmentsScreen";
 import FindRoomsScreen from "../screens/tenant/FindRoomsScreen";
 import TenantHomeScreen from "../screens/tenant/TenantHomeScreen";
 import InvoiceDetailScreen from "../screens/tenant/InvoiceDetailScreen";
 import MaintenanceScreen from "../screens/maintenance/MaintenanceScreen";
 import NotificationsScreen from "../screens/notifications/NotificationsScreen";
+import ProfileScreen from "../screens/profile/ProfileScreen";
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -57,7 +59,7 @@ function confirmLogout() {
   ]);
 }
 
-function TenantTabs() {
+function TenantTabs({ navigation }: { navigation: any }) {
   const insets = useSafeAreaInsets();
   const bottomInset = Math.max(
     insets.bottom,
@@ -83,11 +85,18 @@ function TenantTabs() {
         headerRight: () => (
           <View style={styles.headerActions}>
             <TouchableOpacity
+              style={styles.profileBtn}
+              onPress={() => navigation.navigate("Profile")}
+              accessibilityLabel="Hồ sơ cá nhân"
+            >
+              <Ionicons name="person-outline" size={20} color="#1E3A8A" />
+            </TouchableOpacity>
+            <TouchableOpacity
               style={styles.headerLogoutBtn}
               onPress={confirmLogout}
               accessibilityLabel="Đăng xuất"
             >
-              <Ionicons name="log-out-outline" size={21} color="#DC2626" />
+              <Ionicons name="log-out-outline" size={20} color="#DC2626" />
             </TouchableOpacity>
           </View>
         ),
@@ -152,19 +161,28 @@ function LandlordTabs({ navigation }: { navigation: any }) {
     Platform.OS === "android" ? 12 : 0,
   );
   const [unreadCount, setUnreadCount] = useState(0);
+  const [pendingAppointmentsCount, setPendingAppointmentsCount] = useState(0);
 
-  const fetchUnreadCount = useCallback(async () => {
+  const fetchHeaderBadges = useCallback(async () => {
     try {
       const {
         data: { user },
       } = await supabase.auth.getUser();
       if (!user) return;
-      const { count } = await supabase
-        .from("notifications")
-        .select("id", { count: "exact", head: true })
-        .eq("is_read", false)
-        .eq("user_id", user.id);
-      setUnreadCount(count ?? 0);
+      const [notifRes, apptRes] = await Promise.all([
+        supabase
+          .from("notifications")
+          .select("id", { count: "exact", head: true })
+          .eq("is_read", false)
+          .eq("user_id", user.id),
+        supabase
+          .from("viewing_appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("landlord_id", user.id)
+          .eq("status", "pending"),
+      ]);
+      setUnreadCount(notifRes.count ?? 0);
+      setPendingAppointmentsCount(apptRes.count ?? 0);
     } catch {
       // Bỏ qua nếu mất mạng tạm thời
     }
@@ -172,8 +190,8 @@ function LandlordTabs({ navigation }: { navigation: any }) {
 
   useFocusEffect(
     useCallback(() => {
-      fetchUnreadCount();
-    }, [fetchUnreadCount]),
+      fetchHeaderBadges();
+    }, [fetchHeaderBadges]),
   );
 
   return (
@@ -195,6 +213,15 @@ function LandlordTabs({ navigation }: { navigation: any }) {
         headerRight: () => (
           <View style={styles.headerActions}>
             <TouchableOpacity
+              style={styles.calendarBtn}
+              onPress={() => navigation.navigate("LandlordAppointments")}
+              accessibilityLabel="Lịch hẹn xem phòng"
+            >
+              <Ionicons name="calendar-outline" size={20} color="#1E3A8A" />
+              {pendingAppointmentsCount > 0 && <View style={styles.bellDot} />}
+            </TouchableOpacity>
+
+            <TouchableOpacity
               style={styles.starBtn}
               onPress={() => navigation.navigate("LandlordReviews")}
               accessibilityLabel="Xem đánh giá phòng"
@@ -207,8 +234,16 @@ function LandlordTabs({ navigation }: { navigation: any }) {
               onPress={() => navigation.navigate("LandlordNotifications")}
               accessibilityLabel="Mở thông báo"
             >
-              <Ionicons name="notifications-outline" size={21} color="#0F172A" />
+              <Ionicons name="notifications-outline" size={20} color="#0F172A" />
               {unreadCount > 0 && <View style={styles.bellDot} />}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.profileBtn}
+              onPress={() => navigation.navigate("Profile")}
+              accessibilityLabel="Hồ sơ cá nhân"
+            >
+              <Ionicons name="person-outline" size={19} color="#1E3A8A" />
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -216,7 +251,7 @@ function LandlordTabs({ navigation }: { navigation: any }) {
               onPress={confirmLogout}
               accessibilityLabel="Đăng xuất"
             >
-              <Ionicons name="log-out-outline" size={21} color="#DC2626" />
+              <Ionicons name="log-out-outline" size={20} color="#DC2626" />
             </TouchableOpacity>
           </View>
         ),
@@ -401,11 +436,33 @@ function RootNavigator() {
               }}
             />
             <Stack.Screen
+              name="LandlordAppointments"
+              component={LandlordAppointmentsScreen}
+              options={{
+                headerShown: true,
+                title: "Lịch hẹn xem phòng",
+                headerTitleAlign: "center",
+                headerTintColor: "#0F172A",
+                headerStyle: { backgroundColor: "#FFFFFF" },
+              }}
+            />
+            <Stack.Screen
               name="LandlordNotifications"
               component={LandlordNotificationsScreen}
               options={{
                 headerShown: true,
                 title: "Thông báo",
+                headerTitleAlign: "center",
+                headerTintColor: "#0F172A",
+                headerStyle: { backgroundColor: "#FFFFFF" },
+              }}
+            />
+            <Stack.Screen
+              name="Profile"
+              component={ProfileScreen}
+              options={{
+                headerShown: true,
+                title: "Hồ sơ cá nhân",
                 headerTitleAlign: "center",
                 headerTintColor: "#0F172A",
                 headerStyle: { backgroundColor: "#FFFFFF" },
@@ -421,6 +478,17 @@ function RootNavigator() {
               options={{
                 headerShown: true,
                 title: "Chi tiết hóa đơn & Thanh toán",
+                headerTitleAlign: "center",
+                headerTintColor: "#0F172A",
+                headerStyle: { backgroundColor: "#FFFFFF" },
+              }}
+            />
+            <Stack.Screen
+              name="Profile"
+              component={ProfileScreen}
+              options={{
+                headerShown: true,
+                title: "Hồ sơ cá nhân",
                 headerTitleAlign: "center",
                 headerTintColor: "#0F172A",
                 headerStyle: { backgroundColor: "#FFFFFF" },
@@ -452,22 +520,33 @@ const styles = StyleSheet.create({
   headerActions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    marginRight: 14,
+    gap: 6,
+    marginRight: 10,
+  },
+  calendarBtn: {
+    padding: 6,
+    borderRadius: 10,
+    backgroundColor: "#EFF6FF",
+    position: "relative",
   },
   starBtn: {
-    padding: 7,
+    padding: 6,
     borderRadius: 10,
     backgroundColor: "#FEF3C7",
   },
   bellBtn: {
-    padding: 7,
+    padding: 6,
     borderRadius: 10,
     backgroundColor: "#F1F5F9",
     position: "relative",
   },
+  profileBtn: {
+    padding: 6,
+    borderRadius: 10,
+    backgroundColor: "#F1F5F9",
+  },
   headerLogoutBtn: {
-    padding: 7,
+    padding: 6,
     borderRadius: 10,
     backgroundColor: "#FEF2F2",
   },

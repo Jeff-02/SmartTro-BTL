@@ -26,8 +26,8 @@ const FEATURES: {
     icon: "home-outline",
     iconBg: "#DBEAFE",
     iconColor: "#1E3A8A",
-    title: "Phòng trọ & Mã mời 6 ký tự",
-    desc: "Theo dõi hợp đồng, giá dịch vụ và ghép người thuê tự động.",
+    title: "Tìm phòng & Hẹn lịch xem",
+    desc: "Khám phá phòng trống trực quan, gọi chủ trọ và đặt lịch xem phòng nhanh.",
   },
   {
     icon: "qr-code-outline",
@@ -96,10 +96,10 @@ export default function WelcomeScreen({ navigation }: WelcomeProps) {
             <View style={styles.flowCard}>
               <View style={styles.flowStep}>
                 <View style={[styles.flowIconBox, { backgroundColor: "#EFF6FF" }]}>
-                  <Ionicons name="key-outline" size={16} color="#1E3A8A" />
+                  <Ionicons name="calendar-outline" size={16} color="#1E3A8A" />
                 </View>
-                <Text style={styles.flowStepTitle}>Ghép phòng</Text>
-                <Text style={styles.flowStepSub}>Mã mời 6 ký tự</Text>
+                <Text style={styles.flowStepTitle}>Xem phòng</Text>
+                <Text style={styles.flowStepSub}>Đặt lịch hẹn nhanh</Text>
               </View>
 
               <Ionicons name="chevron-forward" size={16} color="#CBD5E1" />

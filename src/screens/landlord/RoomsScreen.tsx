@@ -6,6 +6,7 @@ import {
   Image,
   Keyboard,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   RefreshControl,
@@ -30,7 +31,6 @@ interface Room {
   water_price: number;
   internet_price: number;
   status: 'empty' | 'occupied';
-  invite_code: string;
   contract_end: string | null;
   deposit: number;
   image_url: string | null;
@@ -46,6 +46,13 @@ interface MonthlyRevenuePoint {
   label: string;
   amount: number;
   isCurrent: boolean;
+}
+
+interface TenantSummary {
+  id: string;
+  full_name: string | null;
+  phone: string | null;
+  room_id: string;
 }
 
 type FilterStatus = 'all' | 'empty' | 'occupied';
@@ -64,16 +71,6 @@ const DISTRICT_SUGGESTIONS = [
   'Nam Từ Liêm',
   'Thanh Xuân',
 ];
-
-function generateInviteCode(roomName: string): string {
-  const prefix = roomName.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4);
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let suffix = '';
-  while (prefix.length + suffix.length < 6) {
-    suffix += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return `${prefix}${suffix}`;
-}
 
 function getContractBadge(contractEnd: string | null) {
   if (!contractEnd) return null;
@@ -135,6 +132,7 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
 
   const [landlordName, setLandlordName] = useState('Chủ trọ');
   const [rooms, setRooms] = useState<Room[]>([]);
+  const [tenantsByRoom, setTenantsByRoom] = useState<Record<string, TenantSummary>>({});
   const [monthlyRevenue, setMonthlyRevenue] = useState<MonthlyRevenuePoint[]>(
     buildEmptySixMonths
   );
@@ -214,6 +212,24 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
       const allRooms = (allRoomsData ?? []) as Room[];
       const activeRooms = allRooms.filter((r) => r.is_active !== false);
       setRooms(activeRooms);
+
+      const occupiedIds = activeRooms
+        .filter((r) => r.status === 'occupied')
+        .map((r) => r.id);
+      if (occupiedIds.length > 0) {
+        const { data: tenantRows } = await supabase
+          .from('users')
+          .select('id, full_name, phone, room_id')
+          .in('room_id', occupiedIds)
+          .eq('role', 'tenant');
+        const map: Record<string, TenantSummary> = {};
+        (tenantRows ?? []).forEach((t: any) => {
+          if (t.room_id) map[String(t.room_id)] = t;
+        });
+        setTenantsByRoom(map);
+      } else {
+        setTenantsByRoom({});
+      }
 
       // Tính doanh thu thật 6 tháng gần nhất từ các hóa đơn đã thanh toán
       const buckets = buildEmptySixMonths();
@@ -444,35 +460,17 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
         if (error) throw error;
         setBrokenImages((prev) => ({ ...prev, [editingRoom.id]: false }));
       } else {
-        let inserted = false;
-        let lastErrorMessage = 'Không thể thêm phòng mới';
+        const { error } = await supabase.from('rooms').insert({
+          ...payload,
+          landlord_id: user.id,
+          status: 'empty',
+        });
 
-        for (let attempt = 0; attempt < 5; attempt++) {
-          const inviteCode = generateInviteCode(roomName.trim());
-          const { error } = await supabase.from('rooms').insert({
-            ...payload,
-            landlord_id: user.id,
-            invite_code: inviteCode,
-            status: 'empty',
-          });
-
-          if (!error) {
-            inserted = true;
-            break;
-          }
-
-          if (error.code === '23505') {
-            lastErrorMessage =
-              'Không tạo được mã mời duy nhất, vui lòng thử lại';
-            continue;
-          }
-
-          lastErrorMessage = error.message;
-          break;
-        }
-
-        if (!inserted) {
-          Alert.alert('Lỗi thêm phòng', lastErrorMessage);
+        if (error) {
+          Alert.alert(
+            'Lỗi thêm phòng',
+            error.message || 'Không thể thêm phòng mới',
+          );
           return;
         }
       }
@@ -490,11 +488,57 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
     }
   };
 
+  const handleCallTenant = (phone: string | null) => {
+    const clean = String(phone || '').replace(/\s+/g, '');
+    if (!clean) {
+      Alert.alert('Chưa có SĐT', 'Sinh viên này chưa cập nhật số điện thoại.');
+      return;
+    }
+    Linking.openURL(`tel:${clean}`).catch(() => {
+      Alert.alert('Số điện thoại người thuê', clean);
+    });
+  };
+
+  const handleCheckoutRoom = (room: Room) => {
+    const tenant = tenantsByRoom[room.id];
+    const tenantLabel = tenant?.full_name || 'người thuê hiện tại';
+    Alert.alert(
+      'Xác nhận trả phòng',
+      `Kết thúc hợp đồng của ${tenantLabel} tại ${room.room_name}? Phòng sẽ chuyển về trạng thái Đang trống và lịch sử hóa đơn cũ vẫn được giữ nguyên.`,
+      [
+        { text: 'Hủy', style: 'cancel' },
+        {
+          text: 'Trả phòng',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              const { error } = await supabase.rpc('checkout_room', {
+                p_room_id: room.id,
+              });
+              if (error) throw error;
+              await fetchRooms();
+              Alert.alert(
+                'Đã trả phòng',
+                `${room.room_name} đã chuyển về trạng thái Đang trống.`
+              );
+            } catch (err: unknown) {
+              const message =
+                err instanceof Error
+                  ? err.message
+                  : 'Không thể thực hiện trả phòng';
+              Alert.alert('Lỗi trả phòng', message);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const handleDeactivateRoom = (room: Room) => {
     if (room.status === 'occupied') {
       Alert.alert(
         'Không thể ngừng hoạt động',
-        'Phòng đang có người thuê. Vui lòng xử lý hợp đồng trước.'
+        'Phòng đang có người thuê. Vui lòng bấm "Trả phòng" để kết thúc hợp đồng trước.'
       );
       return;
     }
@@ -847,13 +891,6 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
                         {isEmpty ? 'ĐANG TRỐNG' : 'ĐANG THUÊ'}
                       </Text>
                     </View>
-
-                    <View style={styles.inviteChip}>
-                      <Ionicons name="key-outline" size={12} color="#B45309" />
-                      <Text style={styles.inviteChipText}>
-                        {item.invite_code}
-                      </Text>
-                    </View>
                   </View>
                 </View>
               </View>
@@ -894,7 +931,43 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
                 </View>
               )}
 
+              {!isEmpty && (
+                <View style={styles.tenantBox}>
+                  <View style={styles.tenantInfo}>
+                    <Ionicons name="person-circle-outline" size={18} color="#1E3A8A" />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.tenantName} numberOfLines={1}>
+                        Đang thuê: {tenantsByRoom[item.id]?.full_name || 'Khách thuê'}
+                      </Text>
+                      {!!tenantsByRoom[item.id]?.phone && (
+                        <Text style={styles.tenantPhone}>
+                          SĐT: {tenantsByRoom[item.id].phone}
+                        </Text>
+                      )}
+                    </View>
+                  </View>
+                  {!!tenantsByRoom[item.id]?.phone && (
+                    <TouchableOpacity
+                      style={styles.callTenantBtn}
+                      onPress={() => handleCallTenant(tenantsByRoom[item.id].phone)}
+                    >
+                      <Ionicons name="call" size={14} color="#059669" />
+                      <Text style={styles.callTenantText}>Gọi</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
+
               <View style={styles.cardFooter}>
+                {!isEmpty && (
+                  <TouchableOpacity
+                    style={styles.checkoutBtn}
+                    onPress={() => handleCheckoutRoom(item)}
+                  >
+                    <Ionicons name="log-out-outline" size={15} color="#B45309" />
+                    <Text style={styles.checkoutBtnText}>Trả phòng</Text>
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity
                   style={styles.editBtn}
                   onPress={() => openEditModal(item)}
@@ -1477,23 +1550,6 @@ const styles = StyleSheet.create({
     marginTop: 6,
   },
   statusBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
-  inviteChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#FFFBEB',
-    borderWidth: 1,
-    borderColor: '#FDE68A',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  inviteChipText: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#B45309',
-    letterSpacing: 0.8,
-  },
   subRates: { fontSize: 12, color: '#64748B', marginBottom: 6 },
   contractRow: {
     flexDirection: 'row',
@@ -1513,15 +1569,57 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     alignSelf: 'flex-start',
   },
+  tenantBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 8,
+  },
+  tenantInfo: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  tenantName: { fontSize: 12, fontWeight: '700', color: '#0F172A' },
+  tenantPhone: { fontSize: 11, color: '#64748B', marginTop: 1 },
+  callTenantBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  callTenantText: { fontSize: 12, fontWeight: '700', color: '#059669' },
   cardFooter: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
+    flexWrap: 'wrap',
     gap: 8,
     marginTop: 6,
     paddingTop: 10,
     borderTopWidth: 1,
     borderTopColor: '#F1F5F9',
   },
+  checkoutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: '#FEF3C7',
+  },
+  checkoutBtnText: { color: '#B45309', fontWeight: '700', fontSize: 12 },
   editBtn: {
     flexDirection: 'row',
     alignItems: 'center',

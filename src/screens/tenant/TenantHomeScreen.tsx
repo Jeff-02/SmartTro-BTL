@@ -20,6 +20,16 @@ import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { supabase } from "../../lib/supabase";
+import {
+  ViewingAppointment,
+  formatDateVN,
+  getAppointmentStatusMeta,
+} from "../../lib/appointments";
+
+interface TenantAppointmentItem extends ViewingAppointment {
+  room_name?: string;
+  room_address?: string | null;
+}
 
 export interface TenantRoom {
   id: string;
@@ -30,7 +40,6 @@ export interface TenantRoom {
   water_price: number;
   internet_price: number;
   status: "empty" | "occupied";
-  invite_code: string;
   contract_end: string | null;
   deposit: number;
   image_url?: string | null;
@@ -63,14 +72,12 @@ function formatMonthYear(dateStr: string): string {
 export default function TenantHomeScreen() {
   const navigation = useNavigation<any>();
   const insets = useSafeAreaInsets();
-  const joinScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
   const [room, setRoom] = useState<TenantRoom | null>(null);
   const [invoices, setInvoices] = useState<TenantInvoice[]>([]);
-  const [inviteCode, setInviteCode] = useState("");
+  const [appointments, setAppointments] = useState<TenantAppointmentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [joining, setJoining] = useState(false);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [brokenImg, setBrokenImg] = useState(false);
 
@@ -82,9 +89,6 @@ export default function TenantHomeScreen() {
   useEffect(() => {
     const showSub = Keyboard.addListener("keyboardDidShow", (e) => {
       setKeyboardHeight(e.endCoordinates.height);
-      setTimeout(() => {
-        joinScrollRef.current?.scrollToEnd({ animated: true });
-      }, 100);
     });
     const hideSub = Keyboard.addListener("keyboardDidHide", () => {
       setKeyboardHeight(0);
@@ -137,9 +141,23 @@ export default function TenantHomeScreen() {
         setRoom((roomData as TenantRoom) || null);
         setBrokenImg(false);
         setInvoices((invData as TenantInvoice[]) || []);
+        setAppointments([]);
       } else {
         setRoom(null);
         setInvoices([]);
+        const { data: apptData } = await supabase
+          .from("viewing_appointments")
+          .select("*, rooms(room_name, address, district)")
+          .eq("tenant_id", user.id)
+          .order("created_at", { ascending: false });
+
+        setAppointments(
+          ((apptData as any[]) || []).map((row) => ({
+            ...row,
+            room_name: row.rooms?.room_name || "Phòng trọ",
+            room_address: row.rooms?.address || row.rooms?.district || null,
+          })),
+        );
       }
     } catch (err: unknown) {
       const message =
@@ -165,51 +183,50 @@ export default function TenantHomeScreen() {
     }
   };
 
-  const handleJoinRoom = async () => {
-    Keyboard.dismiss();
-    const code = inviteCode.trim().toUpperCase();
-    if (code.length < 4) {
-      Alert.alert(
-        "Thiếu thông tin",
-        "Vui lòng nhập đúng Mã mời 6 ký tự từ chủ trọ.",
-      );
-      return;
-    }
+  const handleCancelAppointment = (appointment: TenantAppointmentItem) => {
+    Alert.alert(
+      "Hủy lịch xem phòng",
+      `Bạn muốn hủy lịch xem ${appointment.room_name || "phòng trọ"} vào ${appointment.scheduled_time} ngày ${formatDateVN(
+        appointment.scheduled_date,
+      )}?`,
+      [
+        { text: "Không", style: "cancel" },
+        {
+          text: "Hủy lịch",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              const { error } = await supabase
+                .from("viewing_appointments")
+                .update({ status: "cancelled" })
+                .eq("id", appointment.id);
+              if (error) throw error;
 
-    setJoining(true);
-    try {
-      const { data, error } = await supabase.rpc("join_room_by_code", {
-        p_invite_code: code,
-      });
+              try {
+                await supabase.from("notifications").insert({
+                  user_id: appointment.landlord_id,
+                  title: "Sinh viên đã hủy lịch xem phòng",
+                  content: `${appointment.tenant_name} đã hủy lịch xem ${
+                    appointment.room_name || "phòng trọ"
+                  } lúc ${appointment.scheduled_time} ngày ${formatDateVN(
+                    appointment.scheduled_date,
+                  )}.`,
+                  is_read: false,
+                });
+              } catch {
+                // Bỏ qua nếu thông báo lỗi tạm thời
+              }
 
-      if (error) {
-        Alert.alert(
-          "Không thể vào phòng",
-          error.message || "Mã mời không hợp lệ hoặc phòng đã có người thuê.",
-        );
-        return;
-      }
-
-      const roomName =
-        typeof data === "object" && data !== null && "room_name" in data
-          ? (data as { room_name?: string }).room_name
-          : null;
-
-      Alert.alert(
-        "Thành công",
-        roomName
-          ? `Bạn đã ghép vào ${roomName}!`
-          : "Bạn đã ghép vào phòng thành công!",
-      );
-      setInviteCode("");
-      await loadData();
-    } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : "Không thể tham gia phòng";
-      Alert.alert("Lỗi", message);
-    } finally {
-      setJoining(false);
-    }
+              await loadData();
+            } catch (err: unknown) {
+              const message =
+                err instanceof Error ? err.message : "Không thể hủy lịch hẹn";
+              Alert.alert("Lỗi", message);
+            }
+          },
+        },
+      ],
+    );
   };
 
   const handleSubmitReview = async () => {
@@ -269,63 +286,100 @@ export default function TenantHomeScreen() {
 
   if (!room) {
     return (
-      <KeyboardAvoidingView
-        style={styles.joinScreen}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+      <ScrollView
+        style={styles.noRoomScreen}
+        contentContainerStyle={[
+          styles.noRoomContainer,
+          { paddingBottom: 24 + insets.bottom },
+        ]}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+        }
+        showsVerticalScrollIndicator={false}
       >
-        <ScrollView
-          ref={joinScrollRef}
-          contentContainerStyle={[
-            styles.joinContainer,
-            {
-              paddingBottom:
-                Platform.OS === "android" && keyboardHeight > 0
-                  ? keyboardHeight + 24
-                  : 24,
-            },
-          ]}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={styles.joinCard}>
-            <View style={styles.iconCircle}>
-              <Ionicons name="key-outline" size={30} color="#1E3A8A" />
-            </View>
-            <Text style={styles.joinTitle}>Tham gia phòng trọ</Text>
-            <Text style={styles.joinSub}>
-              Nhập Mã mời 6 ký tự do chủ trọ cung cấp để kết nối tự động vào
-              phòng của bạn.
-            </Text>
-
-            <TextInput
-              style={styles.codeInput}
-              placeholder="VD: P305AB"
-              placeholderTextColor="#94A3B8"
-              autoCapitalize="characters"
-              maxLength={10}
-              returnKeyType="done"
-              value={inviteCode}
-              onChangeText={setInviteCode}
-              onSubmitEditing={handleJoinRoom}
-            />
-
-            <TouchableOpacity
-              style={[styles.joinBtn, joining && styles.disabledBtn]}
-              onPress={handleJoinRoom}
-              disabled={joining}
-            >
-              {joining ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <>
-                  <Ionicons name="enter-outline" size={18} color="#FFFFFF" />
-                  <Text style={styles.joinBtnText}>Xác nhận vào phòng</Text>
-                </>
-              )}
-            </TouchableOpacity>
+        <View style={styles.noRoomCard}>
+          <View style={styles.iconCircle}>
+            <Ionicons name="home-outline" size={30} color="#1E3A8A" />
           </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+          <Text style={styles.noRoomTitle}>Bạn chưa thuê phòng nào</Text>
+          <Text style={styles.noRoomSub}>
+            Hãy tìm phòng phù hợp, đặt lịch hẹn xem trực tiếp với chủ trọ và
+            chờ chủ trọ xác nhận bàn giao phòng cho bạn.
+          </Text>
+
+          <TouchableOpacity
+            style={styles.findRoomBtn}
+            onPress={() => navigation.navigate("FindRooms")}
+          >
+            <Ionicons name="search-outline" size={18} color="#FFFFFF" />
+            <Text style={styles.findRoomBtnText}>Tìm phòng & Đặt lịch xem</Text>
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.apptSection}>
+          <Text style={styles.apptSectionTitle}>
+            Lịch hẹn xem phòng của tôi ({appointments.length})
+          </Text>
+
+          {appointments.length === 0 ? (
+            <View style={styles.apptEmptyCard}>
+              <Ionicons name="calendar-outline" size={32} color="#94A3B8" />
+              <Text style={styles.apptEmptyText}>
+                Bạn chưa đặt lịch xem phòng nào.
+              </Text>
+            </View>
+          ) : (
+            appointments.map((appt) => {
+              const meta = getAppointmentStatusMeta(appt.status);
+              const canCancel =
+                appt.status === "pending" || appt.status === "confirmed";
+              return (
+                <View key={appt.id} style={styles.apptCard}>
+                  <View style={styles.apptTopRow}>
+                    <Text style={styles.apptRoomName} numberOfLines={1}>
+                      {appt.room_name || "Phòng trọ"}
+                    </Text>
+                    <View
+                      style={[styles.apptBadge, { backgroundColor: meta.bg }]}
+                    >
+                      <Text
+                        style={[styles.apptBadgeText, { color: meta.color }]}
+                      >
+                        {meta.label}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text style={styles.apptMeta}>
+                    Thời gian: {appt.scheduled_time} ·{" "}
+                    {formatDateVN(appt.scheduled_date)}
+                  </Text>
+                  {!!appt.room_address && (
+                    <Text style={styles.apptMeta}>
+                      Địa chỉ: {appt.room_address}
+                    </Text>
+                  )}
+                  {!!appt.note && (
+                    <Text style={styles.apptNote}>Ghi chú: {appt.note}</Text>
+                  )}
+                  {!!appt.landlord_note && (
+                    <Text style={styles.apptLandlordNote}>
+                      Phản hồi chủ trọ: {appt.landlord_note}
+                    </Text>
+                  )}
+                  {canCancel && (
+                    <TouchableOpacity
+                      style={styles.cancelApptBtn}
+                      onPress={() => handleCancelAppointment(appt)}
+                    >
+                      <Text style={styles.cancelApptBtnText}>Hủy lịch hẹn</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              );
+            })
+          )}
+        </View>
+      </ScrollView>
     );
   }
 
@@ -585,15 +639,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingTop: 12,
   },
-  joinScreen: { flex: 1, backgroundColor: "#F1F5F9" },
-  joinContainer: { flexGrow: 1, justifyContent: "center", padding: 20 },
-  joinCard: {
+  noRoomScreen: { flex: 1, backgroundColor: "#F1F5F9" },
+  noRoomContainer: { flexGrow: 1, padding: 16 },
+  noRoomCard: {
     backgroundColor: "#FFFFFF",
     borderRadius: 18,
     padding: 22,
     borderWidth: 1,
     borderColor: "#E2E8F0",
     alignItems: "center",
+    marginBottom: 18,
   },
   iconCircle: {
     width: 60,
@@ -604,34 +659,21 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginBottom: 14,
   },
-  joinTitle: {
-    fontSize: 20,
+  noRoomTitle: {
+    fontSize: 19,
     fontWeight: "800",
     color: "#0F172A",
     marginBottom: 6,
+    textAlign: "center",
   },
-  joinSub: {
+  noRoomSub: {
     fontSize: 13,
     color: "#64748B",
     textAlign: "center",
     lineHeight: 19,
     marginBottom: 18,
   },
-  codeInput: {
-    width: "100%",
-    height: 50,
-    backgroundColor: "#F8FAFC",
-    borderWidth: 1,
-    borderColor: "#CBD5E1",
-    borderRadius: 12,
-    textAlign: "center",
-    fontSize: 19,
-    fontWeight: "800",
-    letterSpacing: 2,
-    color: "#1E3A8A",
-    marginBottom: 14,
-  },
-  joinBtn: {
+  findRoomBtn: {
     width: "100%",
     height: 48,
     borderRadius: 12,
@@ -641,7 +683,68 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
-  joinBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 15 },
+  findRoomBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 15 },
+  apptSection: { gap: 10 },
+  apptSectionTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#0F172A",
+    marginBottom: 2,
+  },
+  apptEmptyCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 14,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    alignItems: "center",
+    gap: 8,
+  },
+  apptEmptyText: { fontSize: 13, color: "#64748B", textAlign: "center" },
+  apptCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    marginBottom: 10,
+  },
+  apptTopRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 8,
+    marginBottom: 6,
+  },
+  apptRoomName: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#0F172A",
+  },
+  apptBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  apptBadgeText: { fontSize: 11, fontWeight: "700" },
+  apptMeta: { fontSize: 13, color: "#475569", marginTop: 2 },
+  apptNote: { fontSize: 12, color: "#334155", marginTop: 4 },
+  apptLandlordNote: {
+    fontSize: 12,
+    color: "#1E3A8A",
+    fontWeight: "600",
+    marginTop: 4,
+  },
+  cancelApptBtn: {
+    alignSelf: "flex-start",
+    marginTop: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: "#FEE2E2",
+  },
+  cancelApptBtnText: { fontSize: 12, fontWeight: "700", color: "#DC2626" },
   disabledBtn: { opacity: 0.6 },
   roomCard: {
     backgroundColor: "#1E3A8A",

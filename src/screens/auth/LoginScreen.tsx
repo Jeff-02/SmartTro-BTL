@@ -4,6 +4,7 @@ import {
   Alert,
   Keyboard,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -34,6 +35,9 @@ export default function LoginScreen({ navigation }: AuthProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [forgotModalVisible, setForgotModalVisible] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [sendingReset, setSendingReset] = useState(false);
 
   const scrollToBottom = () => {
     setTimeout(() => {
@@ -75,6 +79,36 @@ export default function LoginScreen({ navigation }: AuthProps) {
       }
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleOpenForgotModal = () => {
+    setResetEmail(email.trim().toLowerCase());
+    setForgotModalVisible(true);
+  };
+
+  const handleSendResetEmail = async () => {
+    Keyboard.dismiss();
+    const clean = resetEmail.trim().toLowerCase();
+    if (!clean || !clean.includes('@')) {
+      Alert.alert('Email chưa hợp lệ', 'Vui lòng nhập đúng địa chỉ email đã đăng ký.');
+      return;
+    }
+
+    setSendingReset(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(clean);
+      if (error) {
+        Alert.alert('Không gửi được email', error.message);
+        return;
+      }
+      setForgotModalVisible(false);
+      Alert.alert(
+        'Đã gửi email khôi phục',
+        `Hướng dẫn đặt lại mật khẩu đã được gửi tới ${clean}. Vui lòng kiểm tra hộp thư đến (hoặc mục Spam).`
+      );
+    } finally {
+      setSendingReset(false);
     }
   };
 
@@ -176,6 +210,13 @@ export default function LoginScreen({ navigation }: AuthProps) {
           </View>
 
           <TouchableOpacity
+            style={styles.forgotLinkBtn}
+            onPress={handleOpenForgotModal}
+          >
+            <Text style={styles.forgotLinkText}>Quên mật khẩu?</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
             style={[styles.primaryBtn, loading && styles.disabledBtn]}
             onPress={handleLogin}
             disabled={loading}
@@ -195,6 +236,63 @@ export default function LoginScreen({ navigation }: AuthProps) {
           </TouchableOpacity>
         </View>
       </ScrollView>
+
+      <Modal
+        visible={forgotModalVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setForgotModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View
+            style={[
+              styles.modalCard,
+              { paddingBottom: 16 + Math.max(insets.bottom, 12) },
+            ]}
+          >
+            <Text style={styles.modalTitle}>Khôi phục mật khẩu</Text>
+            <Text style={styles.modalSub}>
+              Nhập email tài khoản SmartTro của bạn để nhận liên kết đặt lại mật khẩu.
+            </Text>
+
+            <View style={styles.inputBox}>
+              <Ionicons name="mail-outline" size={19} color="#64748B" />
+              <TextInput
+                style={styles.input}
+                placeholder="Nhập email đã đăng ký"
+                placeholderTextColor="#94A3B8"
+                autoCapitalize="none"
+                keyboardType="email-address"
+                value={resetEmail}
+                onChangeText={setResetEmail}
+              />
+            </View>
+
+            <View style={styles.modalBtns}>
+              <TouchableOpacity
+                style={styles.cancelModalBtn}
+                onPress={() => setForgotModalVisible(false)}
+              >
+                <Text style={styles.cancelModalText}>Đóng</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.sendResetBtn, sendingReset && styles.disabledBtn]}
+                onPress={handleSendResetEmail}
+                disabled={sendingReset}
+              >
+                {sendingReset ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.sendResetText}>Gửi email</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -325,4 +423,39 @@ const styles = StyleSheet.create({
   },
   footerText: { color: '#64748B', fontSize: 14 },
   footerLink: { color: '#1E3A8A', fontWeight: '700', fontSize: 14 },
+  forgotLinkBtn: { alignSelf: 'flex-end', marginBottom: 10 },
+  forgotLinkText: { color: '#1E3A8A', fontWeight: '700', fontSize: 13 },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    paddingHorizontal: 20,
+    paddingTop: 20,
+  },
+  modalTitle: { fontSize: 17, fontWeight: '800', color: '#0F172A' },
+  modalSub: { fontSize: 13, color: '#64748B', marginTop: 6, marginBottom: 14 },
+  modalBtns: { flexDirection: 'row', gap: 10 },
+  cancelModalBtn: {
+    flex: 1,
+    height: 46,
+    borderRadius: 10,
+    backgroundColor: '#F1F5F9',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  cancelModalText: { fontWeight: '700', color: '#475569' },
+  sendResetBtn: {
+    flex: 2,
+    height: 46,
+    borderRadius: 10,
+    backgroundColor: '#1E3A8A',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  sendResetText: { fontWeight: '700', color: '#FFFFFF', fontSize: 15 },
 });

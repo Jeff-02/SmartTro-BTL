@@ -435,7 +435,7 @@ export default function BankSettingScreen({
             onPress={() =>
               Alert.alert(
                 'Hướng dẫn nhanh SmartTro',
-                '1. Tạo phòng kèm ảnh & giá dịch vụ tại tab Phòng trọ.\n2. Gửi mã mời 6 ký tự cho sinh viên vào phòng.\n3. Hàng tháng chốt điện nước, hệ thống tự tạo hóa đơn kèm mã VietQR.'
+                '1. Tạo phòng kèm ảnh & giá dịch vụ tại tab Phòng trọ.\n2. Duyệt lịch hẹn xem phòng từ sinh viên và bấm chốt cho thuê để gán vào phòng.\n3. Hàng tháng chốt điện nước, hệ thống tự tạo hóa đơn kèm mã VietQR.'
               )
             }
           >

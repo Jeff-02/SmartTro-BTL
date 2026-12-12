@@ -8,6 +8,7 @@ import {
   RefreshControl,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -52,6 +53,9 @@ export default function LandlordBillsScreen() {
   const [meterUrl, setMeterUrl] = useState<string | null>(null);
   const [loadingSignedUrl, setLoadingSignedUrl] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [showRejectBox, setShowRejectBox] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejecting, setRejecting] = useState(false);
 
   const fetchInvoices = useCallback(async () => {
     try {
@@ -99,6 +103,8 @@ export default function LandlordBillsScreen() {
 
   const openInvoiceDetail = async (invoice: Invoice) => {
     setSelectedInvoice(invoice);
+    setShowRejectBox(false);
+    setRejectReason('');
     setProofUrl(null);
     setMeterUrl(null);
     setLoadingSignedUrl(true);
@@ -156,6 +162,65 @@ export default function LandlordBillsScreen() {
       Alert.alert('Lỗi', message);
     } finally {
       setConfirming(false);
+    }
+  };
+
+  const handleRejectPayment = async () => {
+    if (!selectedInvoice) return;
+    const cleanReason = rejectReason.trim();
+    if (!cleanReason) {
+      Alert.alert(
+        'Thiếu lý do',
+        'Vui lòng nhập lý do từ chối biên lai để sinh viên biết và gửi lại.'
+      );
+      return;
+    }
+
+    setRejecting(true);
+    try {
+      const { error } = await supabase
+        .from('invoices')
+        .update({ status: 'unpaid', proof_img: null })
+        .eq('id', selectedInvoice.id);
+
+      if (error) throw error;
+
+      const { data: tenantData } = await supabase
+        .from('users')
+        .select('id')
+        .eq('room_id', selectedInvoice.room_id)
+        .eq('role', 'tenant')
+        .maybeSingle();
+
+      if (tenantData) {
+        try {
+          await supabase.from('notifications').insert({
+            user_id: tenantData.id,
+            title: 'Biên lai thanh toán bị từ chối',
+            content: `Biên lai hóa đơn ${
+              selectedInvoice.rooms?.room_name || 'phòng trọ'
+            } chưa được duyệt. Lý do: ${cleanReason}. Vui lòng kiểm tra và gửi lại.`,
+            is_read: false,
+          });
+        } catch {
+          // Không chặn thao tác nếu gửi thông báo lỗi tạm thời
+        }
+      }
+
+      Alert.alert(
+        'Đã từ chối biên lai',
+        'Hóa đơn đã quay lại trạng thái Chưa đóng để sinh viên gửi lại biên lai.'
+      );
+      setSelectedInvoice(null);
+      setShowRejectBox(false);
+      setRejectReason('');
+      await fetchInvoices();
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Không thể từ chối biên lai';
+      Alert.alert('Lỗi', message);
+    } finally {
+      setRejecting(false);
     }
   };
 
@@ -367,20 +432,97 @@ export default function LandlordBillsScreen() {
                     )}
 
                     {selectedInvoice.status === 'pending' && (
-                      <TouchableOpacity
-                        style={[styles.confirmBtn, confirming && styles.disabledBtn]}
-                        onPress={handleConfirmPayment}
-                        disabled={confirming}
-                      >
-                        {confirming ? (
-                          <ActivityIndicator color="#FFFFFF" />
-                        ) : (
-                          <>
-                            <Ionicons name="checkmark-circle-outline" size={20} color="#FFFFFF" />
-                            <Text style={styles.confirmBtnText}>Xác nhận đã thu tiền</Text>
-                          </>
+                      <View>
+                        {showRejectBox && (
+                          <View style={styles.rejectBox}>
+                            <Text style={styles.rejectTitle}>
+                              Lý do từ chối biên lai *
+                            </Text>
+                            <TextInput
+                              style={styles.rejectInput}
+                              value={rejectReason}
+                              onChangeText={setRejectReason}
+                              placeholder="VD: Ảnh bị mờ / Chưa nhận được tiền / Chuyển thiếu..."
+                              placeholderTextColor="#94A3B8"
+                              multiline
+                            />
+                            <View style={styles.rejectActions}>
+                              <TouchableOpacity
+                                style={styles.rejectCancelBtn}
+                                onPress={() => {
+                                  setShowRejectBox(false);
+                                  setRejectReason('');
+                                }}
+                              >
+                                <Text style={styles.rejectCancelText}>Hủy</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={[
+                                  styles.rejectSubmitBtn,
+                                  rejecting && styles.disabledBtn,
+                                ]}
+                                onPress={handleRejectPayment}
+                                disabled={rejecting}
+                              >
+                                {rejecting ? (
+                                  <ActivityIndicator color="#FFFFFF" />
+                                ) : (
+                                  <Text style={styles.rejectSubmitText}>
+                                    Xác nhận từ chối
+                                  </Text>
+                                )}
+                              </TouchableOpacity>
+                            </View>
+                          </View>
                         )}
-                      </TouchableOpacity>
+
+                        <View style={styles.billActionRow}>
+                          {!showRejectBox && (
+                            <TouchableOpacity
+                              style={[
+                                styles.rejectBtn,
+                                confirming && styles.disabledBtn,
+                              ]}
+                              onPress={() => setShowRejectBox(true)}
+                              disabled={confirming}
+                            >
+                              <Ionicons
+                                name="close-circle-outline"
+                                size={20}
+                                color="#DC2626"
+                              />
+                              <Text style={styles.rejectBtnText}>
+                                Từ chối
+                              </Text>
+                            </TouchableOpacity>
+                          )}
+
+                          <TouchableOpacity
+                            style={[
+                              styles.confirmBtn,
+                              { flex: 2 },
+                              (confirming || rejecting) && styles.disabledBtn,
+                            ]}
+                            onPress={handleConfirmPayment}
+                            disabled={confirming || rejecting}
+                          >
+                            {confirming ? (
+                              <ActivityIndicator color="#FFFFFF" />
+                            ) : (
+                              <>
+                                <Ionicons
+                                  name="checkmark-circle-outline"
+                                  size={20}
+                                  color="#FFFFFF"
+                                />
+                                <Text style={styles.confirmBtnText}>
+                                  Xác nhận đã thu tiền
+                                </Text>
+                              </>
+                            )}
+                          </TouchableOpacity>
+                        </View>
+                      </View>
                     )}
                   </View>
                 )}
@@ -499,6 +641,72 @@ const styles = StyleSheet.create({
   imgSection: { marginBottom: 14 },
   imgTitle: { fontSize: 13, fontWeight: '700', color: '#334155', marginBottom: 6 },
   imgDisplay: { width: '100%', height: 200, borderRadius: 10, resizeMode: 'cover' },
+  billActionRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 6,
+    marginBottom: 10,
+  },
+  rejectBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    height: 48,
+    borderRadius: 12,
+  },
+  rejectBtnText: { color: '#DC2626', fontWeight: '700', fontSize: 14 },
+  rejectBox: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 10,
+  },
+  rejectTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#991B1B',
+    marginBottom: 6,
+  },
+  rejectInput: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    borderRadius: 10,
+    padding: 10,
+    minHeight: 72,
+    textAlignVertical: 'top',
+    fontSize: 13,
+    color: '#0F172A',
+    marginBottom: 10,
+  },
+  rejectActions: { flexDirection: 'row', gap: 8 },
+  rejectCancelBtn: {
+    flex: 1,
+    height: 40,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  rejectCancelText: { fontSize: 13, fontWeight: '700', color: '#475569' },
+  rejectSubmitBtn: {
+    flex: 2,
+    height: 40,
+    borderRadius: 10,
+    backgroundColor: '#DC2626',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  rejectSubmitText: { fontSize: 13, fontWeight: '700', color: '#FFFFFF' },
   confirmBtn: {
     flexDirection: 'row',
     justifyContent: 'center',
@@ -507,8 +715,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#059669',
     height: 48,
     borderRadius: 12,
-    marginTop: 6,
-    marginBottom: 10,
   },
   confirmBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 15 },
   disabledBtn: { opacity: 0.6 },

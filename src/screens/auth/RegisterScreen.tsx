@@ -139,7 +139,7 @@ export default function RegisterScreen({ navigation }: AuthProps) {
           </View>
           <Text style={styles.brandName}>Tạo tài khoản</Text>
           <Text style={styles.brandTagline}>
-            Dành cho người thuê phòng sử dụng mã mời
+            Dành cho sinh viên / người thuê tìm phòng & đặt lịch xem
           </Text>
         </View>
 
