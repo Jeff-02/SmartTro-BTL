@@ -17,7 +17,7 @@ import {
 import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { supabase } from '../../lib/supabase';
+import { resolveRoomImageUrl, supabase } from '../../lib/supabase';
 
 interface ReviewItem {
   id: string;
@@ -43,6 +43,14 @@ function formatDateVN(iso: string) {
   ).padStart(2, '0')}/${d.getFullYear()}`;
 }
 
+function getSupabaseErrorMessage(err: unknown, fallback: string): string {
+  const errObj = err as { message?: string; code?: string; details?: string };
+  const msg =
+    errObj?.message || (err instanceof Error ? err.message : null) || fallback;
+  const extra = [errObj?.code, errObj?.details].filter(Boolean).join(' - ');
+  return extra ? `${msg} (${extra})` : msg;
+}
+
 export default function LandlordReviewsScreen() {
   const insets = useSafeAreaInsets();
 
@@ -50,6 +58,7 @@ export default function LandlordReviewsScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [filter, setFilter] = useState<ReviewFilter>('all');
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
   const [replyTarget, setReplyTarget] = useState<ReviewItem | null>(null);
   const [replyText, setReplyText] = useState('');
@@ -73,13 +82,33 @@ export default function LandlordReviewsScreen() {
         return;
       }
 
-      const roomMap: Record<string, { name: string; image: string | null }> = {};
+      const uniqueRawPaths = Array.from(
+        new Set(
+          myRooms
+            .map((r: any) => r.image_url)
+            .filter(
+              (url: unknown): url is string =>
+                typeof url === 'string' && url.trim().length > 0
+            )
+        )
+      );
+
+      const resolvedPairs = await Promise.all(
+        uniqueRawPaths.map(
+          async (rawPath) =>
+            [rawPath, await resolveRoomImageUrl(rawPath)] as const
+        )
+      );
+      const signedUrlMap = Object.fromEntries(resolvedPairs);
+
+      const roomMap: Record<string, { name: string; image: string | null }> =
+        {};
       const roomIds: string[] = [];
       myRooms.forEach((r: any) => {
         roomIds.push(r.id);
         roomMap[r.id] = {
           name: r.room_name || 'Phòng trọ',
-          image: r.image_url || null,
+          image: r.image_url ? signedUrlMap[r.image_url] ?? null : null,
         };
       });
 
@@ -92,7 +121,9 @@ export default function LandlordReviewsScreen() {
       if (revErr) throw revErr;
 
       const tenantIds = Array.from(
-        new Set((reviewRows || []).map((r: any) => r.tenant_id).filter(Boolean))
+        new Set(
+          (reviewRows || []).map((r: any) => r.tenant_id).filter(Boolean)
+        )
       );
 
       const tenantMap: Record<string, string> = {};
@@ -121,11 +152,13 @@ export default function LandlordReviewsScreen() {
         tenant_name: tenantMap[row.tenant_id] || 'Sinh viên thuê trọ',
       }));
 
+      setBrokenImages({});
       setReviews(merged);
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : 'Không thể tải danh sách đánh giá';
-      Alert.alert('Lỗi tải dữ liệu', msg);
+      Alert.alert(
+        'Lỗi tải dữ liệu',
+        getSupabaseErrorMessage(err, 'Không thể tải danh sách đánh giá')
+      );
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -199,9 +232,10 @@ export default function LandlordReviewsScreen() {
       setReplyText('');
       await fetchReviews();
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : 'Không thể gửi phản hồi';
-      Alert.alert('Lỗi', msg);
+      Alert.alert(
+        'Lỗi',
+        getSupabaseErrorMessage(err, 'Không thể gửi phản hồi')
+      );
     } finally {
       setSubmittingReply(false);
     }
@@ -255,7 +289,6 @@ export default function LandlordReviewsScreen() {
         }
         ListHeaderComponent={
           <View>
-            {/* Thẻ tổng quan điểm đánh giá giống ảnh mẫu */}
             <View style={styles.summaryCard}>
               <View style={styles.scoreBox}>
                 <Text style={styles.scoreBig}>{stats.avg}</Text>
@@ -283,7 +316,6 @@ export default function LandlordReviewsScreen() {
               </View>
             </View>
 
-            {/* Bộ lọc */}
             <View style={styles.filterRow}>
               {filterOptions.map((opt) => {
                 const active = filter === opt.key;
@@ -320,72 +352,76 @@ export default function LandlordReviewsScreen() {
             </Text>
           </View>
         }
-        renderItem={({ item }) => (
-          <View style={styles.reviewCard}>
-            <View style={styles.reviewHeader}>
-              <View style={styles.tenantAvatar}>
-                <Ionicons name="person" size={18} color="#1E3A8A" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.tenantName}>{item.tenant_name}</Text>
-                <View style={styles.metaSubRow}>
-                  {renderStars(item.rating, 13)}
-                  <Text style={styles.dateText}>
-                    • {formatDateVN(item.created_at)}
-                  </Text>
+        renderItem={({ item }) => {
+          const showRoomImage = Boolean(item.room_image) && !brokenImages[item.id];
+          return (
+            <View style={styles.reviewCard}>
+              <View style={styles.reviewHeader}>
+                <View style={styles.tenantAvatar}>
+                  <Ionicons name="person" size={18} color="#1E3A8A" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.tenantName}>{item.tenant_name}</Text>
+                  <View style={styles.metaSubRow}>
+                    {renderStars(item.rating, 13)}
+                    <Text style={styles.dateText}>
+                      • {formatDateVN(item.created_at)}
+                    </Text>
+                  </View>
                 </View>
               </View>
-            </View>
 
-            {/* Thông tin phòng được đánh giá */}
-            <View style={styles.roomBadgeRow}>
-              {item.room_image ? (
-                <Image
-                  source={{ uri: item.room_image }}
-                  style={styles.roomMiniThumb}
-                />
-              ) : (
-                <View style={styles.roomMiniPlaceholder}>
-                  <Ionicons name="home-outline" size={14} color="#1E3A8A" />
-                </View>
+              <View style={styles.roomBadgeRow}>
+                {showRoomImage ? (
+                  <Image
+                    source={{ uri: item.room_image! }}
+                    style={styles.roomMiniThumb}
+                    onError={() =>
+                      setBrokenImages((prev) => ({ ...prev, [item.id]: true }))
+                    }
+                  />
+                ) : (
+                  <View style={styles.roomMiniPlaceholder}>
+                    <Ionicons name="home-outline" size={14} color="#1E3A8A" />
+                  </View>
+                )}
+                <Text style={styles.roomBadgeName} numberOfLines={1}>
+                  {item.room_name}
+                </Text>
+              </View>
+
+              {item.comment && (
+                <Text style={styles.commentText}>{item.comment}</Text>
               )}
-              <Text style={styles.roomBadgeName} numberOfLines={1}>
-                {item.room_name}
-              </Text>
-            </View>
 
-            {item.comment && (
-              <Text style={styles.commentText}>{item.comment}</Text>
-            )}
-
-            {item.landlord_reply ? (
-              <View style={styles.replyBox}>
-                <View style={styles.replyBoxHeader}>
-                  <Text style={styles.replyLabel}>Phản hồi của bạn</Text>
-                  <TouchableOpacity onPress={() => openReplyModal(item)}>
-                    <Text style={styles.editReplyLink}>Sửa</Text>
-                  </TouchableOpacity>
+              {item.landlord_reply ? (
+                <View style={styles.replyBox}>
+                  <View style={styles.replyBoxHeader}>
+                    <Text style={styles.replyLabel}>Phản hồi của bạn</Text>
+                    <TouchableOpacity onPress={() => openReplyModal(item)}>
+                      <Text style={styles.editReplyLink}>Sửa</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <Text style={styles.replyBody}>{item.landlord_reply}</Text>
                 </View>
-                <Text style={styles.replyBody}>{item.landlord_reply}</Text>
-              </View>
-            ) : (
-              <TouchableOpacity
-                style={styles.replyBtn}
-                onPress={() => openReplyModal(item)}
-              >
-                <Ionicons
-                  name="chatbubble-ellipses-outline"
-                  size={15}
-                  color="#1E3A8A"
-                />
-                <Text style={styles.replyBtnText}>Phản hồi đánh giá</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        )}
+              ) : (
+                <TouchableOpacity
+                  style={styles.replyBtn}
+                  onPress={() => openReplyModal(item)}
+                >
+                  <Ionicons
+                    name="chatbubble-ellipses-outline"
+                    size={15}
+                    color="#1E3A8A"
+                  />
+                  <Text style={styles.replyBtnText}>Phản hồi đánh giá</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          );
+        }}
       />
 
-      {/* Modal nhập phản hồi */}
       <Modal visible={Boolean(replyTarget)} animationType="slide" transparent>
         <KeyboardAvoidingView
           style={styles.modalOverlay}

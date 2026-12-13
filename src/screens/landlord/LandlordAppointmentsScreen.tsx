@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -31,6 +32,20 @@ interface LandlordAppointmentItem extends ViewingAppointment {
 
 type AppointmentFilter = 'pending' | 'confirmed' | 'all';
 
+const QUICK_REJECT_REASONS = [
+  'Phòng vừa có người đặt cọc',
+  'Khung giờ này mình bận, bạn chọn giờ khác nhé',
+  'Vui lòng gọi trực tiếp SĐT để hẹn lại giờ',
+];
+
+function getTodayVN(): string {
+  const vnNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  const y = vnNow.getUTCFullYear();
+  const m = String(vnNow.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(vnNow.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export default function LandlordAppointmentsScreen() {
   const insets = useSafeAreaInsets();
 
@@ -45,6 +60,8 @@ export default function LandlordAppointmentsScreen() {
   const [rejectTarget, setRejectTarget] =
     useState<LandlordAppointmentItem | null>(null);
   const [rejectNote, setRejectNote] = useState('');
+
+  const todayVN = getTodayVN();
 
   const fetchAppointments = useCallback(async () => {
     try {
@@ -111,9 +128,7 @@ export default function LandlordAppointmentsScreen() {
       const key = `${a.room_id}_${a.scheduled_date}_${a.scheduled_time}`;
       counts[key] = (counts[key] || 0) + 1;
     });
-    return new Set(
-      Object.keys(counts).filter((key) => counts[key] > 1),
-    );
+    return new Set(Object.keys(counts).filter((key) => counts[key] > 1));
   }, [appointments]);
 
   const handleCallStudent = (phone: string) => {
@@ -124,13 +139,30 @@ export default function LandlordAppointmentsScreen() {
     });
   };
 
-  const handleConfirm = async (item: LandlordAppointmentItem) => {
+  const executeConfirm = async (item: LandlordAppointmentItem) => {
     setProcessingId(item.id);
     try {
+      const { data: latestRoom, error: roomError } = await supabase
+        .from('rooms')
+        .select('status')
+        .eq('id', item.room_id)
+        .single();
+      if (roomError) throw roomError;
+
+      if (latestRoom?.status !== 'empty') {
+        await fetchAppointments();
+        Alert.alert(
+          'Không thể xác nhận',
+          'Phòng này vừa được cho thuê nên không thể xác nhận lịch hẹn.',
+        );
+        return;
+      }
+
       const { error } = await supabase
         .from('viewing_appointments')
         .update({ status: 'confirmed' })
-        .eq('id', item.id);
+        .eq('id', item.id)
+        .eq('status', 'pending');
       if (error) throw error;
 
       try {
@@ -157,7 +189,43 @@ export default function LandlordAppointmentsScreen() {
     }
   };
 
+  const handleConfirm = (item: LandlordAppointmentItem) => {
+    if (item.status !== 'pending' || item.room_status !== 'empty') {
+      Alert.alert(
+        'Không thể xác nhận',
+        'Phòng này đã được cho thuê hoặc lịch hẹn không còn ở trạng thái chờ duyệt.',
+      );
+      return;
+    }
+
+    const hasConfirmedSameSlot = appointments.some(
+      (a) =>
+        a.id !== item.id &&
+        a.status === 'confirmed' &&
+        a.room_id === item.room_id &&
+        a.scheduled_date === item.scheduled_date &&
+        a.scheduled_time === item.scheduled_time,
+    );
+
+    if (hasConfirmedSameSlot) {
+      Alert.alert(
+        'Trùng khung giờ đã xác nhận',
+        `${item.room_name} đã có một lịch hẹn được xác nhận vào ${item.scheduled_time} ngày ${formatDateVN(
+          item.scheduled_date,
+        )}. Bạn vẫn muốn xác nhận thêm lịch này?`,
+        [
+          { text: 'Hủy', style: 'cancel' },
+          { text: 'Vẫn xác nhận', onPress: () => executeConfirm(item) },
+        ],
+      );
+      return;
+    }
+
+    executeConfirm(item);
+  };
+
   const handleConfirmReject = async () => {
+    Keyboard.dismiss();
     if (!rejectTarget) return;
     const item = rejectTarget;
     const cleanNote = rejectNote.trim();
@@ -299,14 +367,17 @@ export default function LandlordAppointmentsScreen() {
         renderItem={({ item }) => {
           const meta = getAppointmentStatusMeta(item.status);
           const busy = processingId === item.id;
-          const canAssign =
-            (item.status === 'confirmed' || item.status === 'pending') &&
-            item.room_status === 'empty';
+          const isActiveStatus =
+            item.status === 'pending' || item.status === 'confirmed';
+          const canAssign = isActiveStatus && item.room_status === 'empty';
           const isConflict =
-            (item.status === 'pending' || item.status === 'confirmed') &&
+            isActiveStatus &&
             conflictSlotKeys.has(
               `${item.room_id}_${item.scheduled_date}_${item.scheduled_time}`,
             );
+          const isPast = isActiveStatus && item.scheduled_date < todayVN;
+          const isRoomAlreadyOccupied =
+            isActiveStatus && item.room_status !== 'empty';
 
           return (
             <View style={styles.card}>
@@ -328,9 +399,14 @@ export default function LandlordAppointmentsScreen() {
                 <Text style={styles.timeBannerText}>
                   {item.scheduled_time} · {formatDateVN(item.scheduled_date)}
                 </Text>
+                {isPast && (
+                  <View style={styles.pastPill}>
+                    <Text style={styles.pastPillText}>Đã qua ngày hẹn</Text>
+                  </View>
+                )}
                 {isConflict && (
                   <View style={styles.conflictPill}>
-                    <Text style={styles.conflictPillText}>Trùng khung giờ</Text>
+                    <Text style={styles.conflictPillText}>Trùng giờ</Text>
                   </View>
                 )}
               </View>
@@ -363,20 +439,36 @@ export default function LandlordAppointmentsScreen() {
                 </View>
               )}
 
+              {isRoomAlreadyOccupied && (
+                <View style={styles.occupiedNotice}>
+                  <Ionicons
+                    name="information-circle-outline"
+                    size={15}
+                    color="#B45309"
+                  />
+                  <Text style={styles.occupiedNoticeText}>
+                    Phòng này đã có người thuê. Bạn có thể từ chối hoặc đóng
+                    lịch hẹn này.
+                  </Text>
+                </View>
+              )}
+
               {item.status === 'pending' && (
                 <View style={styles.actionRow}>
-                  <TouchableOpacity
-                    style={[styles.confirmBtn, busy && { opacity: 0.6 }]}
-                    disabled={busy}
-                    onPress={() => handleConfirm(item)}
-                  >
-                    <Ionicons
-                      name="checkmark-circle-outline"
-                      size={17}
-                      color="#FFFFFF"
-                    />
-                    <Text style={styles.confirmBtnText}>Xác nhận lịch</Text>
-                  </TouchableOpacity>
+                  {item.room_status === 'empty' && (
+                    <TouchableOpacity
+                      style={[styles.confirmBtn, busy && { opacity: 0.6 }]}
+                      disabled={busy}
+                      onPress={() => handleConfirm(item)}
+                    >
+                      <Ionicons
+                        name="checkmark-circle-outline"
+                        size={17}
+                        color="#FFFFFF"
+                      />
+                      <Text style={styles.confirmBtnText}>Xác nhận lịch</Text>
+                    </TouchableOpacity>
+                  )}
 
                   <TouchableOpacity
                     style={[styles.rejectBtn, busy && { opacity: 0.6 }]}
@@ -396,7 +488,27 @@ export default function LandlordAppointmentsScreen() {
                 </View>
               )}
 
-              {canAssign && item.status === 'confirmed' && (
+              {item.status === 'confirmed' && isRoomAlreadyOccupied && (
+                <View style={styles.actionRow}>
+                  <TouchableOpacity
+                    style={[styles.rejectBtn, busy && { opacity: 0.6 }]}
+                    disabled={busy}
+                    onPress={() => {
+                      setRejectTarget(item);
+                      setRejectNote('Phòng vừa có người thuê');
+                    }}
+                  >
+                    <Ionicons
+                      name="close-circle-outline"
+                      size={17}
+                      color="#DC2626"
+                    />
+                    <Text style={styles.rejectBtnText}>Đóng lịch hẹn</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {canAssign && (
                 <TouchableOpacity
                   style={[styles.assignBtn, busy && { opacity: 0.6 }]}
                   disabled={busy}
@@ -439,6 +551,31 @@ export default function LandlordAppointmentsScreen() {
                 ? `${rejectTarget.tenant_name} · ${rejectTarget.room_name}`
                 : ''}
             </Text>
+
+            <View style={styles.quickReasonWrap}>
+              {QUICK_REJECT_REASONS.map((reason) => {
+                const selected = rejectNote === reason;
+                return (
+                  <TouchableOpacity
+                    key={reason}
+                    style={[
+                      styles.quickReasonChip,
+                      selected && styles.quickReasonChipActive,
+                    ]}
+                    onPress={() => setRejectNote(selected ? '' : reason)}
+                  >
+                    <Text
+                      style={[
+                        styles.quickReasonText,
+                        selected && styles.quickReasonTextActive,
+                      ]}
+                    >
+                      {reason}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
 
             <TextInput
               style={styles.rejectInput}
@@ -507,7 +644,12 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   emptyTitle: { fontSize: 16, fontWeight: '700', color: '#334155' },
-  emptyDesc: { fontSize: 13, color: '#64748B', textAlign: 'center', lineHeight: 19 },
+  emptyDesc: {
+    fontSize: 13,
+    color: '#64748B',
+    textAlign: 'center',
+    lineHeight: 19,
+  },
   card: {
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
@@ -538,6 +680,7 @@ const styles = StyleSheet.create({
   timeBanner: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 6,
     backgroundColor: '#F8FAFC',
     paddingHorizontal: 10,
@@ -546,6 +689,13 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   timeBannerText: { flex: 1, fontSize: 13, fontWeight: '700', color: '#0F172A' },
+  pastPill: {
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  pastPillText: { fontSize: 11, fontWeight: '700', color: '#DC2626' },
   conflictPill: {
     backgroundColor: '#FEF3C7',
     paddingHorizontal: 8,
@@ -587,6 +737,24 @@ const styles = StyleSheet.create({
   },
   replyLabel: { fontSize: 11, fontWeight: '700', color: '#DC2626' },
   replyText: { fontSize: 13, color: '#7F1D1D', marginTop: 2 },
+  occupiedNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 10,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  occupiedNoticeText: {
+    flex: 1,
+    fontSize: 12,
+    color: '#92400E',
+    fontWeight: '600',
+  },
   actionRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
   confirmBtn: {
     flex: 1,
@@ -636,7 +804,33 @@ const styles = StyleSheet.create({
     paddingTop: 18,
   },
   modalTitle: { fontSize: 17, fontWeight: '800', color: '#0F172A' },
-  modalSub: { fontSize: 13, color: '#64748B', marginTop: 4, marginBottom: 12 },
+  modalSub: { fontSize: 13, color: '#64748B', marginTop: 4, marginBottom: 10 },
+  quickReasonWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 10,
+  },
+  quickReasonChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  quickReasonChipActive: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FCA5A5',
+  },
+  quickReasonText: {
+    fontSize: 12,
+    color: '#475569',
+    fontWeight: '600',
+  },
+  quickReasonTextActive: {
+    color: '#DC2626',
+  },
   rejectInput: {
     backgroundColor: '#F8FAFC',
     borderWidth: 1,

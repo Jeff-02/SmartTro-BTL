@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   Platform,
   StyleSheet,
   Text,
@@ -46,19 +45,6 @@ const LandlordNotificationsScreen = () => (
 const TenantMaintenanceScreen = () => <MaintenanceScreen role="tenant" />;
 const TenantNotificationsScreen = () => <NotificationsScreen role="tenant" />;
 
-function confirmLogout() {
-  Alert.alert("Đăng xuất", "Bạn có chắc muốn đăng xuất khỏi tài khoản?", [
-    { text: "Hủy", style: "cancel" },
-    {
-      text: "Đăng xuất",
-      style: "destructive",
-      onPress: () => {
-        supabase.auth.signOut();
-      },
-    },
-  ]);
-}
-
 function TenantTabs({ navigation }: { navigation: any }) {
   const insets = useSafeAreaInsets();
   const bottomInset = Math.max(
@@ -90,13 +76,6 @@ function TenantTabs({ navigation }: { navigation: any }) {
               accessibilityLabel="Hồ sơ cá nhân"
             >
               <Ionicons name="person-outline" size={20} color="#1E3A8A" />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.headerLogoutBtn}
-              onPress={confirmLogout}
-              accessibilityLabel="Đăng xuất"
-            >
-              <Ionicons name="log-out-outline" size={20} color="#DC2626" />
             </TouchableOpacity>
           </View>
         ),
@@ -174,7 +153,9 @@ function LandlordTabs({ navigation }: { navigation: any }) {
           .from("notifications")
           .select("id", { count: "exact", head: true })
           .eq("is_read", false)
-          .eq("user_id", user.id),
+          .or(
+            `user_id.eq.${user.id},and(user_id.is.null,landlord_id.eq.${user.id})`,
+          ),
         supabase
           .from("viewing_appointments")
           .select("id", { count: "exact", head: true })
@@ -197,7 +178,7 @@ function LandlordTabs({ navigation }: { navigation: any }) {
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
-        headerTitleAlign: "center",
+        headerTitleAlign: "left",
         headerStyle: {
           backgroundColor: "#FFFFFF",
           elevation: 0,
@@ -206,8 +187,8 @@ function LandlordTabs({ navigation }: { navigation: any }) {
           borderBottomColor: "#E2E8F0",
         },
         headerTitleStyle: {
-          fontWeight: "700",
-          fontSize: 17,
+          fontWeight: "800",
+          fontSize: 18,
           color: "#0F172A",
         },
         headerRight: () => (
@@ -244,14 +225,6 @@ function LandlordTabs({ navigation }: { navigation: any }) {
               accessibilityLabel="Hồ sơ cá nhân"
             >
               <Ionicons name="person-outline" size={19} color="#1E3A8A" />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.headerLogoutBtn}
-              onPress={confirmLogout}
-              accessibilityLabel="Đăng xuất"
-            >
-              <Ionicons name="log-out-outline" size={20} color="#DC2626" />
             </TouchableOpacity>
           </View>
         ),
@@ -403,7 +376,12 @@ function RootNavigator() {
 
   return (
     <NavigationContainer>
-      <Stack.Navigator screenOptions={{ headerShown: false }}>
+      <Stack.Navigator
+        screenOptions={{
+          headerShown: false,
+          headerBackButtonDisplayMode: "minimal",
+        }}
+      >
         {authState.status === "unauthenticated" ? (
           <>
             <Stack.Screen name="Welcome" component={WelcomeScreen} />
@@ -544,11 +522,6 @@ const styles = StyleSheet.create({
     padding: 6,
     borderRadius: 10,
     backgroundColor: "#F1F5F9",
-  },
-  headerLogoutBtn: {
-    padding: 6,
-    borderRadius: 10,
-    backgroundColor: "#FEF2F2",
   },
   bellDot: {
     position: "absolute",

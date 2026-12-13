@@ -120,11 +120,10 @@ export default function RecordMeterScreen() {
         setRooms(list);
 
         if (list.length > 0) {
-          const now = new Date();
+          const vnNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
           const monthStart = new Date(
-            now.getFullYear(),
-            now.getMonth(),
-            1
+            Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth(), 1) -
+              7 * 60 * 60 * 1000
           ).toISOString();
           const { data: monthInvoices } = await supabase
             .from('invoices')
@@ -258,20 +257,24 @@ export default function RecordMeterScreen() {
 
       if (invoiceError) throw invoiceError;
 
-      const { data: tenantData } = await supabase
-        .from('users')
-        .select('id')
-        .eq('room_id', selectedRoom.id)
-        .eq('role', 'tenant')
-        .maybeSingle();
+      try {
+        const { data: tenantsData } = await supabase
+          .from('users')
+          .select('id')
+          .eq('room_id', selectedRoom.id)
+          .eq('role', 'tenant');
 
-      if (tenantData) {
-        await supabase.from('notifications').insert({
-          user_id: tenantData.id,
-          title: 'Hóa đơn tiền nhà mới',
-          content: `Hóa đơn tháng này của ${selectedRoom.room_name} là ${totalAmount.toLocaleString('vi-VN')}đ. Vui lòng thanh toán!`,
-          is_read: false,
-        });
+        if (tenantsData && tenantsData.length > 0) {
+          const notificationsPayload = tenantsData.map((tenant) => ({
+            user_id: tenant.id,
+            title: 'Hóa đơn tiền nhà mới',
+            content: `Hóa đơn tháng này của ${selectedRoom.room_name} là ${totalAmount.toLocaleString('vi-VN')}đ. Vui lòng thanh toán!`,
+            is_read: false,
+          }));
+          await supabase.from('notifications').insert(notificationsPayload);
+        }
+      } catch {
+        // Không chặn luồng tạo hóa đơn nếu gửi thông báo lỗi tạm thời
       }
 
       Alert.alert(

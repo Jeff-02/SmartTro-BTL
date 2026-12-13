@@ -443,23 +443,23 @@ export default function MaintenanceScreen({
 
       setResolveItem(null);
       try {
-        const { data: tenantProfile, error: tenantError } = await supabase
+        const { data: tenantProfiles, error: tenantError } = await supabase
           .from("users")
           .select("id")
           .eq("room_id", resolveItem.room_id)
-          .eq("role", "tenant")
-          .maybeSingle();
+          .eq("role", "tenant");
         if (tenantError) throw tenantError;
-        if (!tenantProfile)
+        if (!tenantProfiles || tenantProfiles.length === 0)
           throw new Error("Không tìm thấy tài khoản người thuê trong phòng.");
+        const notificationsPayload = tenantProfiles.map((tenant) => ({
+          user_id: tenant.id,
+          title: "Yêu cầu sửa chữa đã hoàn thành",
+          content: `${roomNames[resolveItem.room_id] || "Phòng của bạn"}: ${resolveItem.title}. Chi phí sửa chữa ${cost.toLocaleString("vi-VN")} đ.`,
+          is_read: false,
+        }));
         const { error: notificationError } = await supabase
           .from("notifications")
-          .insert({
-            user_id: tenantProfile.id,
-            title: "Yêu cầu sửa chữa đã hoàn thành",
-            content: `${roomNames[resolveItem.room_id] || "Phòng của bạn"}: ${resolveItem.title}. Chi phí sửa chữa ${cost.toLocaleString("vi-VN")} đ.`,
-            is_read: false,
-          });
+          .insert(notificationsPayload);
         if (notificationError) throw notificationError;
         Alert.alert(
           "Đã hoàn thành",

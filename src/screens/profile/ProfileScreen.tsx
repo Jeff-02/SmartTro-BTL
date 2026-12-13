@@ -5,6 +5,7 @@ import {
   Keyboard,
   KeyboardAvoidingView,
   Platform,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -21,6 +22,7 @@ export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
 
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<'landlord' | 'tenant'>('tenant');
   const [fullName, setFullName] = useState('');
@@ -31,6 +33,7 @@ export default function ProfileScreen() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
   const loadProfile = useCallback(async () => {
     try {
@@ -61,6 +64,7 @@ export default function ProfileScreen() {
       Alert.alert('Lỗi', msg);
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
@@ -70,20 +74,25 @@ export default function ProfileScreen() {
     }, [loadProfile]),
   );
 
+  const onRefresh = () => {
+    setRefreshing(true);
+    loadProfile();
+  };
+
   const handleSaveProfile = async () => {
     Keyboard.dismiss();
     const cleanName = fullName.trim();
-    const cleanPhone = phone.replace(/\s+/g, '').trim();
+    const cleanPhone = phone.replace(/[\s.-]/g, '').trim();
 
     if (!cleanName) {
       Alert.alert('Thiếu thông tin', 'Vui lòng nhập họ và tên.');
       return;
     }
 
-    if (cleanPhone && cleanPhone.length < 9) {
+    if (cleanPhone && !/^(0|\+84)[0-9]{8,10}$/.test(cleanPhone)) {
       Alert.alert(
         'Số điện thoại chưa đúng',
-        'Vui lòng nhập số điện thoại hợp lệ (tối thiểu 9 chữ số).',
+        'Vui lòng nhập số điện thoại Việt Nam hợp lệ (VD: 0912345678).',
       );
       return;
     }
@@ -108,6 +117,7 @@ export default function ProfileScreen() {
         data: { full_name: cleanName, phone: cleanPhone || null },
       });
 
+      setPhone(cleanPhone);
       Alert.alert('Đã lưu', 'Thông tin hồ sơ cá nhân đã được cập nhật.');
     } catch (err: unknown) {
       const msg =
@@ -120,7 +130,7 @@ export default function ProfileScreen() {
 
   const handleChangePassword = async () => {
     Keyboard.dismiss();
-    if (!newPassword || newPassword.length < 6) {
+    if (!newPassword.trim() || newPassword.length < 6) {
       Alert.alert(
         'Mật khẩu quá ngắn',
         'Mật khẩu mới phải có ít nhất 6 ký tự.',
@@ -154,6 +164,35 @@ export default function ProfileScreen() {
     }
   };
 
+  const handleSignOut = () => {
+    Alert.alert(
+      'Đăng xuất',
+      'Bạn có chắc chắn muốn đăng xuất khỏi tài khoản này?',
+      [
+        { text: 'Hủy', style: 'cancel' },
+        {
+          text: 'Đăng xuất',
+          style: 'destructive',
+          onPress: async () => {
+            setSigningOut(true);
+            try {
+              const { error } = await supabase.auth.signOut();
+              if (error) throw error;
+            } catch (err: unknown) {
+              const msg =
+                err instanceof Error
+                  ? err.message
+                  : 'Không thể đăng xuất, vui lòng thử lại';
+              Alert.alert('Lỗi đăng xuất', msg);
+            } finally {
+              setSigningOut(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
   if (loading) {
     return (
       <View style={styles.center}>
@@ -170,8 +209,15 @@ export default function ProfileScreen() {
       <ScrollView
         contentContainerStyle={[
           styles.content,
-          { paddingBottom: 28 + insets.bottom },
+          { paddingBottom: 32 + insets.bottom },
         ]}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            colors={['#1E3A8A']}
+          />
+        }
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
@@ -267,6 +313,21 @@ export default function ProfileScreen() {
             )}
           </TouchableOpacity>
         </View>
+
+        <TouchableOpacity
+          style={[styles.logoutBtn, signingOut && styles.disabled]}
+          onPress={handleSignOut}
+          disabled={signingOut}
+        >
+          {signingOut ? (
+            <ActivityIndicator color="#DC2626" />
+          ) : (
+            <>
+              <Ionicons name="log-out-outline" size={20} color="#DC2626" />
+              <Text style={styles.logoutBtnText}>Đăng xuất tài khoản</Text>
+            </>
+          )}
+        </TouchableOpacity>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -372,5 +433,18 @@ const styles = StyleSheet.create({
     marginTop: 14,
   },
   secondaryBtnText: { color: '#1E3A8A', fontSize: 15, fontWeight: '700' },
+  logoutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    height: 48,
+    borderRadius: 14,
+    marginTop: 2,
+  },
+  logoutBtnText: { color: '#DC2626', fontSize: 15, fontWeight: '700' },
   disabled: { opacity: 0.6 },
 });

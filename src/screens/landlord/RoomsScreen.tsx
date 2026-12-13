@@ -21,7 +21,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { supabase } from '../../lib/supabase';
+import { resolveRoomImageUrl, supabase, uploadImage } from '../../lib/supabase';
 
 interface Room {
   id: string;
@@ -72,6 +72,22 @@ const DISTRICT_SUGGESTIONS = [
   'Thanh Xuân',
 ];
 
+function sanitizeDigits(value: string): string {
+  return value.replace(/[^0-9]/g, '');
+}
+
+function parseMoney(value: string): number {
+  const digits = sanitizeDigits(value);
+  return digits ? Number(digits) : 0;
+}
+
+function sanitizeDecimal(value: string): string {
+  const normalized = value.replace(',', '.').replace(/[^0-9.]/g, '');
+  const parts = normalized.split('.');
+  if (parts.length <= 1) return normalized;
+  return `${parts[0]}.${parts.slice(1).join('')}`;
+}
+
 function getContractBadge(contractEnd: string | null) {
   if (!contractEnd) return null;
   const parts = contractEnd.split('-').map(Number);
@@ -112,14 +128,27 @@ function formatMillionShort(amount: number): string {
   return `${Math.round(amount / 1000)}k`;
 }
 
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+function getVietnamYearMonth(date: Date = new Date()) {
+  const vnDate = new Date(date.getTime() + VN_OFFSET_MS);
+  return {
+    year: vnDate.getUTCFullYear(),
+    month: vnDate.getUTCMonth(),
+  };
+}
+
 function buildEmptySixMonths(): MonthlyRevenuePoint[] {
-  const now = new Date();
+  const { year, month } = getVietnamYearMonth();
   return Array.from({ length: 6 }, (_, idx) => {
-    const d = new Date(now.getFullYear(), now.getMonth() - (5 - idx), 1);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const d = new Date(Date.UTC(year, month - (5 - idx), 1));
+    const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(
+      2,
+      '0'
+    )}`;
     return {
       key,
-      label: `T${d.getMonth() + 1}`,
+      label: `T${d.getUTCMonth() + 1}`,
       amount: 0,
       isCurrent: idx === 5,
     };
@@ -141,6 +170,8 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
   const [refreshing, setRefreshing] = useState(false);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+  const [signedImageUrls, setSignedImageUrls] = useState<Record<string, string>>({});
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
 
   const [modalVisible, setModalVisible] = useState(false);
   const [editingRoom, setEditingRoom] = useState<Room | null>(null);
@@ -164,6 +195,25 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
       modalScrollRef.current?.scrollToEnd({ animated: true });
     }, 120);
   };
+
+  useEffect(() => {
+    let active = true;
+    const trimmed = imageUrl.trim();
+    if (!trimmed) {
+      setPreviewImageUrl(null);
+      return () => {
+        active = false;
+      };
+    }
+    resolveRoomImageUrl(trimmed).then((url) => {
+      if (active) {
+        setPreviewImageUrl(url);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [imageUrl]);
 
   useEffect(() => {
     const showSub = Keyboard.addListener('keyboardDidShow', (e) => {
@@ -213,6 +263,19 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
       const activeRooms = allRooms.filter((r) => r.is_active !== false);
       setRooms(activeRooms);
 
+      const signedPairs = await Promise.all(
+        activeRooms.map(async (room) => {
+          if (!room.image_url) return null;
+          const url = await resolveRoomImageUrl(room.image_url);
+          return url ? ([room.id, url] as const) : null;
+        })
+      );
+      const nextSignedMap: Record<string, string> = {};
+      signedPairs.forEach((pair) => {
+        if (pair) nextSignedMap[pair[0]] = pair[1];
+      });
+      setSignedImageUrls(nextSignedMap);
+
       const occupiedIds = activeRooms
         .filter((r) => r.status === 'occupied')
         .map((r) => r.id);
@@ -234,11 +297,9 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
       // Tính doanh thu thật 6 tháng gần nhất từ các hóa đơn đã thanh toán
       const buckets = buildEmptySixMonths();
       if (allRooms.length > 0) {
-        const now = new Date();
+        const { year, month } = getVietnamYearMonth();
         const sixMonthsStart = new Date(
-          now.getFullYear(),
-          now.getMonth() - 5,
-          1
+          Date.UTC(year, month - 5, 1) - VN_OFFSET_MS
         ).toISOString();
 
         const { data: paidInvoices } = await supabase
@@ -255,7 +316,8 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
         (paidInvoices ?? []).forEach((inv: any) => {
           const d = new Date(inv.created_at);
           if (Number.isNaN(d.getTime())) return;
-          const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(
+          const vn = getVietnamYearMonth(d);
+          const key = `${vn.year}-${String(vn.month + 1).padStart(
             2,
             '0'
           )}`;
@@ -311,11 +373,11 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
   const openEditModal = (room: Room) => {
     setEditingRoom(room);
     setRoomName(room.room_name);
-    setPrice(String(room.price));
-    setElecPrice(String(room.elec_price));
-    setWaterPrice(String(room.water_price));
-    setInternetPrice(String(room.internet_price));
-    setDeposit(String(room.deposit || 0));
+    setPrice(sanitizeDigits(String(Math.round(Number(room.price || 0)))));
+    setElecPrice(sanitizeDigits(String(Math.round(Number(room.elec_price || 0)))));
+    setWaterPrice(sanitizeDigits(String(Math.round(Number(room.water_price || 0)))));
+    setInternetPrice(sanitizeDigits(String(Math.round(Number(room.internet_price || 0)))));
+    setDeposit(sanitizeDigits(String(Math.round(Number(room.deposit || 0)))));
     setContractEnd(room.contract_end || '');
     setImageUrl(room.image_url || '');
     setDistrict(room.district || '');
@@ -352,34 +414,14 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
       } = await supabase.auth.getUser();
       if (!user) throw new Error('Phiên đăng nhập hết hạn');
 
-      const response = await fetch(asset.uri);
-      const arrayBuffer = await response.arrayBuffer();
-      const rawExt = asset.uri.split('.').pop()?.toLowerCase() || 'jpg';
-      const fileExt = ['jpg', 'jpeg', 'png', 'webp'].includes(rawExt)
-        ? rawExt
-        : 'jpg';
-      const filePath = `${user.id}/${Date.now()}.${fileExt}`;
-
-      const { error: uploadError } = await supabase.storage
-        .from('room-images')
-        .upload(filePath, arrayBuffer, {
-          contentType: asset.mimeType || 'image/jpeg',
-          upsert: true,
-        });
-
-      if (uploadError) {
+      const uploadedPath = await uploadImage(asset.uri, `rooms/${user.id}`);
+      if (!uploadedPath) {
         throw new Error(
-          'Không thể tải ảnh lên bucket "room-images". Bạn có thể dán trực tiếp link ảnh ở ô bên dưới.'
+          'Không thể tải ảnh phòng lên hệ thống. Bạn có thể dán trực tiếp link ảnh ở ô bên dưới.'
         );
       }
 
-      const { data: publicData } = supabase.storage
-        .from('room-images')
-        .getPublicUrl(filePath);
-
-      if (publicData?.publicUrl) {
-        setImageUrl(publicData.publicUrl);
-      }
+      setImageUrl(uploadedPath);
     } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : 'Không thể tải ảnh lên';
@@ -393,6 +435,20 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
     Keyboard.dismiss();
     if (!roomName.trim()) {
       Alert.alert('Thiếu thông tin', 'Vui lòng nhập tên phòng (VD: Phòng 101)');
+      return;
+    }
+
+    const cleanPrice = parseMoney(price);
+    const cleanElecPrice = parseMoney(elecPrice);
+    const cleanWaterPrice = parseMoney(waterPrice);
+    const cleanInternetPrice = parseMoney(internetPrice);
+    const cleanDeposit = parseMoney(deposit);
+
+    if (cleanPrice <= 0) {
+      Alert.alert(
+        'Giá phòng chưa hợp lệ',
+        'Vui lòng nhập giá thuê phòng lớn hơn 0đ (chỉ nhập chữ số, không cần dấu chấm/phẩy).'
+      );
       return;
     }
 
@@ -436,18 +492,19 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
         return;
       }
 
+      const parsedArea = Number(sanitizeDecimal(area));
       const payload = {
         room_name: roomName.trim(),
-        price: Number(price) || 0,
-        elec_price: Number(elecPrice) || 3500,
-        water_price: Number(waterPrice) || 25000,
-        internet_price: Number(internetPrice) || 100000,
-        deposit: Number(deposit) || 0,
+        price: cleanPrice,
+        elec_price: cleanElecPrice,
+        water_price: cleanWaterPrice,
+        internet_price: cleanInternetPrice,
+        deposit: cleanDeposit,
         contract_end: trimmedDate || null,
         image_url: imageUrl.trim() || null,
         district: district.trim() || null,
         address: address.trim() || null,
-        area: Number(area) || 20,
+        area: Number.isFinite(parsedArea) && parsedArea > 0 ? parsedArea : 20,
         description: description.trim() || null,
       };
 
@@ -464,6 +521,7 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
           ...payload,
           landlord_id: user.id,
           status: 'empty',
+          is_active: true,
         });
 
         if (error) {
@@ -820,7 +878,12 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
         renderItem={({ item }) => {
           const warning = getContractBadge(item.contract_end);
           const isEmpty = item.status === 'empty';
-          const hasImage = Boolean(item.image_url) && !brokenImages[item.id];
+          const resolvedImageUri =
+            signedImageUrls[item.id] ??
+            (item.image_url && item.image_url.startsWith('http')
+              ? item.image_url
+              : null);
+          const hasImage = Boolean(resolvedImageUri) && !brokenImages[item.id];
           const roomArea = Number(item.area ?? 20);
           const locationLabel =
             item.district || item.address || 'Chưa cập nhật vị trí';
@@ -831,7 +894,7 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
                 <View style={styles.thumbWrap}>
                   {hasImage ? (
                     <Image
-                      source={{ uri: item.image_url! }}
+                      source={{ uri: resolvedImageUri! }}
                       style={styles.thumbImage}
                       resizeMode="cover"
                       onError={() =>
@@ -1020,9 +1083,9 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
               }}
             >
               <Text style={styles.label}>Hình ảnh phòng trọ</Text>
-              {imageUrl.trim().length > 0 && (
+              {previewImageUrl && (
                 <Image
-                  source={{ uri: imageUrl.trim() }}
+                  source={{ uri: previewImageUrl }}
                   style={styles.previewBanner}
                   resizeMode="cover"
                 />
@@ -1083,7 +1146,7 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
                   <TextInput
                     style={styles.input}
                     value={area}
-                    onChangeText={setArea}
+                    onChangeText={(text) => setArea(sanitizeDecimal(text))}
                     keyboardType="numeric"
                     placeholder="20"
                     placeholderTextColor="#94A3B8"
@@ -1141,8 +1204,10 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
               <TextInput
                 style={styles.input}
                 value={price}
-                onChangeText={setPrice}
-                keyboardType="numeric"
+                onChangeText={(text) => setPrice(sanitizeDigits(text))}
+                keyboardType="number-pad"
+                placeholder="VD: 2500000"
+                placeholderTextColor="#94A3B8"
               />
 
               <View style={styles.gridRow}>
@@ -1151,8 +1216,8 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
                   <TextInput
                     style={styles.input}
                     value={elecPrice}
-                    onChangeText={setElecPrice}
-                    keyboardType="numeric"
+                    onChangeText={(text) => setElecPrice(sanitizeDigits(text))}
+                    keyboardType="number-pad"
                   />
                 </View>
                 <View style={styles.gridCol}>
@@ -1160,8 +1225,8 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
                   <TextInput
                     style={styles.input}
                     value={waterPrice}
-                    onChangeText={setWaterPrice}
-                    keyboardType="numeric"
+                    onChangeText={(text) => setWaterPrice(sanitizeDigits(text))}
+                    keyboardType="number-pad"
                   />
                 </View>
               </View>
@@ -1172,8 +1237,8 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
                   <TextInput
                     style={styles.input}
                     value={internetPrice}
-                    onChangeText={setInternetPrice}
-                    keyboardType="numeric"
+                    onChangeText={(text) => setInternetPrice(sanitizeDigits(text))}
+                    keyboardType="number-pad"
                   />
                 </View>
                 <View style={styles.gridCol}>
@@ -1181,9 +1246,9 @@ export default function RoomsScreen({ navigation }: RoomsScreenProps) {
                   <TextInput
                     style={styles.input}
                     value={deposit}
-                    onChangeText={setDeposit}
+                    onChangeText={(text) => setDeposit(sanitizeDigits(text))}
                     onFocus={scrollModalToBottom}
-                    keyboardType="numeric"
+                    keyboardType="number-pad"
                   />
                 </View>
               </View>

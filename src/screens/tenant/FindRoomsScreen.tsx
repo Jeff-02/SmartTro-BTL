@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -9,6 +9,7 @@ import {
   Linking,
   Modal,
   Platform,
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -20,7 +21,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useFocusEffect } from "@react-navigation/native";
 import { Ionicons } from "@expo/vector-icons";
-import { supabase } from "../../lib/supabase";
+import { getImageSignedUrl, supabase } from "../../lib/supabase";
 import {
   APPOINTMENT_TIME_SLOTS,
   ViewingAppointment,
@@ -102,9 +103,32 @@ const formatShortMillion = (amount: number) => {
   return `${formatVnd(amount)}/tháng`;
 };
 
+function resolveRoomImageStoragePath(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+    return trimmed;
+  }
+  const publicMarker = "/storage/v1/object/public/images/";
+  const signMarker = "/storage/v1/object/sign/images/";
+  const publicIdx = trimmed.indexOf(publicMarker);
+  if (publicIdx >= 0) {
+    return decodeURIComponent(
+      trimmed.slice(publicIdx + publicMarker.length).split("?")[0],
+    );
+  }
+  const signIdx = trimmed.indexOf(signMarker);
+  if (signIdx >= 0) {
+    return decodeURIComponent(
+      trimmed.slice(signIdx + signMarker.length).split("?")[0],
+    );
+  }
+  return null;
+}
+
 export default function FindRoomsScreen() {
   const insets = useSafeAreaInsets();
-  const detailScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const dateOptions = useMemo(() => getUpcomingDateOptions(), []);
 
   const [rooms, setRooms] = useState<RoomRecord[]>([]);
@@ -132,6 +156,9 @@ export default function FindRoomsScreen() {
   const [loadingLandlord, setLoadingLandlord] = useState(false);
   const [roomReviews, setRoomReviews] = useState<RoomReview[]>([]);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+  const [signedImageUrls, setSignedImageUrls] = useState<Record<string, string>>(
+    {},
+  );
   const [currentTenantRoomId, setCurrentTenantRoomId] = useState<string | null>(
     null,
   );
@@ -140,20 +167,16 @@ export default function FindRoomsScreen() {
   const [myAppointmentsModalVisible, setMyAppointmentsModalVisible] =
     useState(false);
   const [bookingModalVisible, setBookingModalVisible] = useState(false);
+  const [bookingRoom, setBookingRoom] = useState<RoomRecord | null>(null);
   const [bookingDate, setBookingDate] = useState(
     () => getUpcomingDateOptions()[1]?.value || "",
   );
   const [bookingTime, setBookingTime] = useState("09:00");
   const [bookingPhone, setBookingPhone] = useState("");
   const [bookingNote, setBookingNote] = useState("");
+  const [bookingError, setBookingError] = useState<string | null>(null);
   const [tenantProfileName, setTenantProfileName] = useState("");
   const [submittingBooking, setSubmittingBooking] = useState(false);
-
-  const scrollDetailToBottom = () => {
-    setTimeout(() => {
-      detailScrollRef.current?.scrollToEnd({ animated: true });
-    }, 140);
-  };
 
   useEffect(() => {
     const showSub = Keyboard.addListener("keyboardDidShow", (e) => {
@@ -198,6 +221,20 @@ export default function FindRoomsScreen() {
       }
 
       setRooms(roomList);
+
+      const signedPairs = await Promise.all(
+        roomList.map(async (room) => {
+          const storagePath = resolveRoomImageStoragePath(room.image_url);
+          if (!storagePath) return null;
+          const url = await getImageSignedUrl(storagePath);
+          return url ? ([String(room.id), url] as const) : null;
+        }),
+      );
+      const nextSignedMap: Record<string, string> = {};
+      signedPairs.forEach((pair) => {
+        if (pair) nextSignedMap[pair[0]] = pair[1];
+      });
+      setSignedImageUrls(nextSignedMap);
 
       const roomIds = roomList.map((r) => r.id).filter(Boolean);
       const [favRes, revRes, apptRes, profileRes] = await Promise.all([
@@ -249,7 +286,10 @@ export default function FindRoomsScreen() {
       if (profileData) {
         setTenantProfileName(profileData.full_name || "");
         setCurrentTenantRoomId(profileData.room_id || null);
-        const profilePhone = profileData.phone || "";
+        const profilePhone =
+          profileData.phone ||
+          (user?.user_metadata?.phone as string | undefined) ||
+          "";
         if (profilePhone) {
           setBookingPhone((prev) => prev || profilePhone);
         }
@@ -356,6 +396,9 @@ export default function FindRoomsScreen() {
   };
 
   const openRoomDetail = async (room: RoomRecord) => {
+    setBookingModalVisible(false);
+    setMyAppointmentsModalVisible(false);
+    setBookingError(null);
     setSelectedRoom(room);
     setLandlordInfo(null);
     setRoomReviews([]);
@@ -381,6 +424,13 @@ export default function FindRoomsScreen() {
     } finally {
       setLoadingLandlord(false);
     }
+  };
+
+  const closeRoomDetail = () => {
+    setBookingModalVisible(false);
+    setMyAppointmentsModalVisible(false);
+    setBookingError(null);
+    setSelectedRoom(null);
   };
 
   const filteredRooms = useMemo(() => {
@@ -488,18 +538,48 @@ export default function FindRoomsScreen() {
       );
       return;
     }
+    setBookingRoom(selectedRoom);
+    setBookingError(null);
     setBookingDate(dateOptions[1]?.value || dateOptions[0]?.value || "");
     setBookingTime("09:00");
     setBookingNote("");
     setBookingModalVisible(true);
   };
 
+  const closeBookingModal = () => {
+    Keyboard.dismiss();
+    setBookingModalVisible(false);
+    setBookingError(null);
+  };
+
+  const showBookingValidationError = (title: string, message: string) => {
+    setBookingError(message);
+    Alert.alert(title, message);
+  };
+
   const handleSubmitBooking = async () => {
     Keyboard.dismiss();
-    if (!selectedRoom) return;
+    setBookingError(null);
+
+    const targetRoom = bookingRoom || selectedRoom;
+    if (!targetRoom) {
+      showBookingValidationError(
+        "Chưa xác định phòng",
+        "Không tìm thấy thông tin phòng trọ. Vui lòng đóng hộp thoại và chọn lại phòng.",
+      );
+      return;
+    }
+
+    if (currentTenantRoomId) {
+      showBookingValidationError(
+        "Bạn đang thuê phòng khác",
+        "Tài khoản của bạn hiện đang thuộc một phòng thuê khác. Vui lòng hoàn tất trả phòng cũ với chủ trọ trước khi đặt lịch thuê phòng mới.",
+      );
+      return;
+    }
 
     if (!isValidFutureOrTodayDate(bookingDate)) {
-      Alert.alert(
+      showBookingValidationError(
         "Ngày hẹn không hợp lệ",
         "Vui lòng chọn hoặc nhập ngày theo định dạng YYYY-MM-DD (từ hôm nay trở đi).",
       );
@@ -507,26 +587,26 @@ export default function FindRoomsScreen() {
     }
 
     if (!isValidTimeText(bookingTime)) {
-      Alert.alert(
+      showBookingValidationError(
         "Giờ hẹn không hợp lệ",
         "Vui lòng chọn khung giờ hoặc nhập đúng định dạng HH:MM (VD: 09:30).",
       );
       return;
     }
 
-    const cleanPhone = bookingPhone.replace(/\s+/g, "").trim();
-    if (cleanPhone.length < 9) {
-      Alert.alert(
-        "Thiếu số điện thoại",
-        "Vui lòng nhập số điện thoại liên hệ để chủ trọ tiện xác nhận.",
+    const cleanPhone = bookingPhone.replace(/[\s.-]/g, "").trim();
+    if (!/^(0|\+84)[0-9]{8,10}$/.test(cleanPhone)) {
+      showBookingValidationError(
+        "Số điện thoại chưa hợp lệ",
+        "Vui lòng nhập số điện thoại liên hệ hợp lệ (VD: 0912345678) để chủ trọ xác nhận.",
       );
       return;
     }
 
     const landlordId =
-      selectedRoom.landlord_id ?? selectedRoom.owner_id ?? selectedRoom.user_id;
+      targetRoom.landlord_id ?? targetRoom.owner_id ?? targetRoom.user_id;
     if (!landlordId) {
-      Alert.alert(
+      showBookingValidationError(
         "Không thể đặt lịch",
         "Phòng này chưa có thông tin chủ trọ để gửi lịch hẹn.",
       );
@@ -538,7 +618,50 @@ export default function FindRoomsScreen() {
       const {
         data: { user },
       } = await supabase.auth.getUser();
-      if (!user) throw new Error("Phiên đăng nhập hết hạn");
+      if (!user) throw new Error("Phiên đăng nhập hết hạn, vui lòng đăng nhập lại.");
+
+      const [{ data: latestRoom, error: roomCheckErr }, { data: existingAppts }] =
+        await Promise.all([
+          supabase
+            .from("rooms")
+            .select("status, is_active")
+            .eq("id", targetRoom.id)
+            .maybeSingle(),
+          supabase
+            .from("viewing_appointments")
+            .select("id")
+            .eq("room_id", targetRoom.id)
+            .eq("tenant_id", user.id)
+            .in("status", ["pending", "confirmed"])
+            .limit(1),
+        ]);
+
+      if (roomCheckErr) throw roomCheckErr;
+
+      if (
+        !latestRoom ||
+        latestRoom.status !== "empty" ||
+        latestRoom.is_active === false
+      ) {
+        setBookingModalVisible(false);
+        setSelectedRoom(null);
+        await fetchEmptyRooms();
+        Alert.alert(
+          "Phòng không còn trống",
+          "Phòng này vừa được cho thuê hoặc ngừng hoạt động.",
+        );
+        return;
+      }
+
+      if (existingAppts && existingAppts.length > 0) {
+        setBookingModalVisible(false);
+        await fetchEmptyRooms();
+        Alert.alert(
+          "Đã có lịch hẹn",
+          "Bạn đã có một lịch hẹn đang chờ xử lý cho phòng này.",
+        );
+        return;
+      }
 
       const tenantName =
         tenantProfileName.trim() ||
@@ -547,7 +670,7 @@ export default function FindRoomsScreen() {
         "Sinh viên";
 
       const { error } = await supabase.from("viewing_appointments").insert({
-        room_id: selectedRoom.id,
+        room_id: targetRoom.id,
         landlord_id: landlordId,
         tenant_id: user.id,
         tenant_name: tenantName,
@@ -565,7 +688,7 @@ export default function FindRoomsScreen() {
           user_id: landlordId,
           title: "Yêu cầu hẹn xem phòng mới",
           content: `${tenantName} (${cleanPhone}) hẹn xem ${getRoomTitle(
-            selectedRoom,
+            targetRoom,
           )} lúc ${bookingTime.trim()} ngày ${formatDateVN(bookingDate.trim())}.`,
           is_read: false,
         });
@@ -574,19 +697,31 @@ export default function FindRoomsScreen() {
       }
 
       setBookingModalVisible(false);
+      setBookingError(null);
       await fetchEmptyRooms();
       Alert.alert(
         "Đã gửi lịch hẹn",
         `Yêu cầu xem ${getRoomTitle(
-          selectedRoom,
-        )} đã được gửi tới chủ trọ. Bạn có thể theo dõi trạng thái trong mục Lịch hẹn của tôi.`,
+          targetRoom,
+        )} lúc ${bookingTime.trim()} ngày ${formatDateVN(
+          bookingDate.trim(),
+        )} đã được gửi tới chủ trọ.`,
       );
     } catch (err: unknown) {
+      const errObj = err as {
+        message?: string;
+        details?: string;
+        hint?: string;
+        code?: string;
+      };
       const msg =
-        err instanceof Error
-          ? err.message
-          : "Không thể gửi yêu cầu hẹn xem phòng.";
-      Alert.alert("Lỗi đặt lịch", msg);
+        errObj?.message ||
+        (err instanceof Error ? err.message : null) ||
+        "Không thể gửi yêu cầu hẹn xem phòng.";
+      const extra = [errObj?.code, errObj?.details].filter(Boolean).join(" - ");
+      const fullMsg = extra ? `${msg} (${extra})` : msg;
+      setBookingError(fullMsg);
+      Alert.alert("Lỗi đặt lịch", fullMsg);
     } finally {
       setSubmittingBooking(false);
     }
@@ -608,7 +743,8 @@ export default function FindRoomsScreen() {
               const { error } = await supabase
                 .from("viewing_appointments")
                 .update({ status: "cancelled" })
-                .eq("id", appointment.id);
+                .eq("id", appointment.id)
+                .in("status", ["pending", "confirmed"]);
               if (error) throw error;
 
               try {
@@ -638,9 +774,285 @@ export default function FindRoomsScreen() {
     );
   };
 
+  const renderBookingSheetContent = () => {
+    const targetRoom = bookingRoom || selectedRoom;
+    return (
+      <KeyboardAvoidingView
+        style={styles.sheetOverlay}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+      >
+        <Pressable style={StyleSheet.absoluteFill} onPress={closeBookingModal} />
+        <View
+          style={[
+            styles.sheetCard,
+            { paddingBottom: 16 + Math.max(insets.bottom, 12) },
+          ]}
+        >
+          <View style={styles.sheetHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.sheetTitle}>Hẹn lịch xem phòng</Text>
+              <Text style={styles.sheetSub} numberOfLines={1}>
+                {targetRoom ? getRoomTitle(targetRoom) : "Phòng trọ"}
+                {landlordInfo?.full_name
+                  ? ` · Chủ trọ: ${landlordInfo.full_name}`
+                  : ""}
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={closeBookingModal}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            >
+              <Ionicons name="close" size={24} color="#64748B" />
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{
+              paddingBottom: Platform.OS === "android" ? keyboardHeight : 8,
+            }}
+          >
+            <Text style={styles.bookingLabel}>Chọn ngày xem phòng</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.quickDateRow}
+            >
+              {dateOptions.map((opt) => {
+                const active = bookingDate === opt.value;
+                return (
+                  <TouchableOpacity
+                    key={opt.value}
+                    style={[
+                      styles.quickDateChip,
+                      active && styles.quickChipActive,
+                    ]}
+                    onPress={() => {
+                      setBookingDate(opt.value);
+                      setBookingError(null);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.quickDateLabel,
+                        active && styles.quickChipTextActive,
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.quickDateSub,
+                        active && styles.quickChipTextActive,
+                      ]}
+                    >
+                      {opt.subLabel}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            <TextInput
+              style={styles.bookingInput}
+              value={bookingDate}
+              onChangeText={(text) => {
+                setBookingDate(text);
+                setBookingError(null);
+              }}
+              placeholder="YYYY-MM-DD (VD: 2026-12-15)"
+              placeholderTextColor="#94A3B8"
+            />
+
+            <Text style={styles.bookingLabel}>Chọn khung giờ</Text>
+            <View style={styles.timeGrid}>
+              {APPOINTMENT_TIME_SLOTS.map((slot) => {
+                const active = bookingTime === slot;
+                return (
+                  <TouchableOpacity
+                    key={slot}
+                    style={[styles.timeChip, active && styles.quickChipActive]}
+                    onPress={() => {
+                      setBookingTime(slot);
+                      setBookingError(null);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.timeChipText,
+                        active && styles.quickChipTextActive,
+                      ]}
+                    >
+                      {slot}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <TextInput
+              style={styles.bookingInput}
+              value={bookingTime}
+              onChangeText={(text) => {
+                setBookingTime(text);
+                setBookingError(null);
+              }}
+              placeholder="Hoặc nhập giờ HH:MM (VD: 15:30)"
+              placeholderTextColor="#94A3B8"
+            />
+
+            <Text style={styles.bookingLabel}>Số điện thoại liên hệ *</Text>
+            <TextInput
+              style={styles.bookingInput}
+              value={bookingPhone}
+              onChangeText={(text) => {
+                setBookingPhone(text);
+                setBookingError(null);
+              }}
+              keyboardType="phone-pad"
+              placeholder="Nhập SĐT để chủ trọ liên hệ xác nhận"
+              placeholderTextColor="#94A3B8"
+            />
+
+            <Text style={styles.bookingLabel}>Ghi chú (không bắt buộc)</Text>
+            <TextInput
+              style={[styles.bookingInput, styles.bookingNoteInput]}
+              value={bookingNote}
+              onChangeText={setBookingNote}
+              multiline
+              placeholder="VD: Em đi cùng 1 bạn nữa, muốn xem thêm chỗ để xe..."
+              placeholderTextColor="#94A3B8"
+            />
+
+            {bookingError && (
+              <View style={styles.bookingErrorBox}>
+                <Ionicons name="alert-circle" size={16} color="#DC2626" />
+                <Text style={styles.bookingErrorText}>{bookingError}</Text>
+              </View>
+            )}
+
+            <TouchableOpacity
+              style={[
+                styles.submitBookingBtn,
+                submittingBooking && { opacity: 0.6 },
+              ]}
+              activeOpacity={0.85}
+              onPress={handleSubmitBooking}
+              disabled={submittingBooking}
+            >
+              {submittingBooking ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <>
+                  <Ionicons name="checkmark-circle" size={18} color="#FFFFFF" />
+                  <Text style={styles.submitBookingText}>
+                    Gửi yêu cầu hẹn xem
+                  </Text>
+                </>
+              )}
+            </TouchableOpacity>
+          </ScrollView>
+        </View>
+      </KeyboardAvoidingView>
+    );
+  };
+
+  const renderMyAppointmentsSheetContent = () => (
+    <View style={styles.sheetOverlay}>
+      <Pressable
+        style={StyleSheet.absoluteFill}
+        onPress={() => setMyAppointmentsModalVisible(false)}
+      />
+      <View
+        style={[
+          styles.sheetCard,
+          { paddingBottom: 16 + Math.max(insets.bottom, 12) },
+        ]}
+      >
+        <View style={styles.sheetHeader}>
+          <Text style={styles.sheetTitle}>Lịch hẹn xem phòng của tôi</Text>
+          <TouchableOpacity
+            onPress={() => setMyAppointmentsModalVisible(false)}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          >
+            <Ionicons name="close" size={24} color="#64748B" />
+          </TouchableOpacity>
+        </View>
+
+        {myAppointments.length === 0 ? (
+          <View style={styles.emptyAppointmentsBox}>
+            <Ionicons name="calendar-outline" size={40} color="#94A3B8" />
+            <Text style={styles.emptyTitle}>Chưa có lịch hẹn nào</Text>
+            <Text style={styles.emptyDesc}>
+              Chọn một phòng đang trống và bấm "Hẹn lịch xem phòng" để đặt lịch
+              với chủ trọ.
+            </Text>
+          </View>
+        ) : (
+          <ScrollView showsVerticalScrollIndicator={false}>
+            {myAppointments.map((appt) => {
+              const meta = getAppointmentStatusMeta(appt.status);
+              const canCancel =
+                appt.status === "pending" || appt.status === "confirmed";
+              return (
+                <View key={appt.id} style={styles.apptCard}>
+                  <View style={styles.apptTopRow}>
+                    <Text style={styles.apptRoomName} numberOfLines={1}>
+                      {appt.room_name || "Phòng trọ"}
+                    </Text>
+                    <View
+                      style={[styles.apptBadge, { backgroundColor: meta.bg }]}
+                    >
+                      <Text
+                        style={[styles.apptBadgeText, { color: meta.color }]}
+                      >
+                        {meta.label}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text style={styles.apptMeta}>
+                    Thời gian: {appt.scheduled_time} ·{" "}
+                    {formatDateVN(appt.scheduled_date)}
+                  </Text>
+                  {!!appt.room_address && (
+                    <Text style={styles.apptMeta}>
+                      Địa chỉ: {appt.room_address}
+                    </Text>
+                  )}
+                  {!!appt.note && (
+                    <Text style={styles.apptNote}>Ghi chú: {appt.note}</Text>
+                  )}
+                  {!!appt.landlord_note && (
+                    <Text style={styles.apptLandlordNote}>
+                      Phản hồi chủ trọ: {appt.landlord_note}
+                    </Text>
+                  )}
+                  {canCancel && (
+                    <TouchableOpacity
+                      style={styles.cancelApptBtn}
+                      onPress={() => handleCancelAppointment(appt)}
+                    >
+                      <Text style={styles.cancelApptBtnText}>Hủy lịch hẹn</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              );
+            })}
+          </ScrollView>
+        )}
+      </View>
+    </View>
+  );
+
   const renderRoomCard = ({ item }: { item: RoomRecord }) => {
     const id = String(item.id);
-    const hasValidImage = Boolean(item.image_url) && !brokenImages[id];
+    const resolvedImageUri =
+      signedImageUrls[id] ??
+      (typeof item.image_url === "string" && item.image_url.startsWith("http")
+        ? item.image_url
+        : null);
+    const hasValidImage = Boolean(resolvedImageUri) && !brokenImages[id];
     const price = getRentPrice(item);
     const area = Number(item.area ?? 20);
     const district = item.district || "Hà Nội";
@@ -657,7 +1069,7 @@ export default function FindRoomsScreen() {
         <View style={styles.imageWrap}>
           {hasValidImage ? (
             <Image
-              source={{ uri: item.image_url }}
+              source={{ uri: resolvedImageUri! }}
               style={styles.cardImage}
               resizeMode="cover"
               onError={() =>
@@ -736,6 +1148,14 @@ export default function FindRoomsScreen() {
       </TouchableOpacity>
     );
   };
+
+  const selectedRoomImageUri = selectedRoom
+    ? signedImageUrls[String(selectedRoom.id)] ??
+      (typeof selectedRoom.image_url === "string" &&
+      selectedRoom.image_url.startsWith("http")
+        ? selectedRoom.image_url
+        : null)
+    : null;
 
   return (
     <View style={styles.screen}>
@@ -883,569 +1303,361 @@ export default function FindRoomsScreen() {
         />
       )}
 
+      {/* Modal chi tiết phòng (tích hợp sẵn lớp phủ đặt lịch & lịch hẹn để không xung đột Modal trên iOS) */}
       <Modal
         visible={Boolean(selectedRoom)}
         animationType="slide"
-        onRequestClose={() => setSelectedRoom(null)}
+        onRequestClose={() => {
+          if (bookingModalVisible) {
+            closeBookingModal();
+            return;
+          }
+          if (myAppointmentsModalVisible) {
+            setMyAppointmentsModalVisible(false);
+            return;
+          }
+          closeRoomDetail();
+        }}
       >
         {selectedRoom && (
-          <KeyboardAvoidingView
-            style={styles.modalScreen}
-            behavior={Platform.OS === "ios" ? "padding" : undefined}
-          >
-            <View
-              style={[
-                styles.modalTopBar,
-                { paddingTop: Math.max(insets.top, 12) + 6 },
-              ]}
+          <View style={styles.modalScreen}>
+            <KeyboardAvoidingView
+              style={styles.modalScreen}
+              behavior={Platform.OS === "ios" ? "padding" : undefined}
             >
-              <TouchableOpacity
-                style={styles.modalCloseBtn}
-                onPress={() => setSelectedRoom(null)}
+              <View
+                style={[
+                  styles.modalTopBar,
+                  { paddingTop: Math.max(insets.top, 12) + 6 },
+                ]}
               >
-                <Ionicons name="arrow-back" size={20} color="#0F172A" />
-              </TouchableOpacity>
-              <Text style={styles.modalHeaderTitle} numberOfLines={1}>
-                {getRoomTitle(selectedRoom)}
-              </Text>
-              <TouchableOpacity
-                style={styles.modalCloseBtn}
-                onPress={() => toggleFavorite(String(selectedRoom.id))}
-              >
-                <Ionicons
-                  name={
-                    favoriteIds.has(String(selectedRoom.id))
-                      ? "heart"
-                      : "heart-outline"
-                  }
-                  size={20}
-                  color={
-                    favoriteIds.has(String(selectedRoom.id))
-                      ? "#EF4444"
-                      : "#0F172A"
-                  }
-                />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView
-              ref={detailScrollRef}
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-              contentContainerStyle={[
-                styles.modalContent,
-                {
-                  paddingBottom:
-                    24 + (Platform.OS === "android" ? keyboardHeight : 0),
-                },
-              ]}
-            >
-              {selectedRoom.image_url &&
-              !brokenImages[String(selectedRoom.id)] ? (
-                <Image
-                  source={{ uri: selectedRoom.image_url }}
-                  style={styles.modalImage}
-                  resizeMode="cover"
-                />
-              ) : (
-                <View style={styles.modalImagePlaceholder}>
-                  <Ionicons name="home-outline" size={46} color="#94A3B8" />
-                  <Text style={styles.placeholderText}>
-                    Hình ảnh {getRoomTitle(selectedRoom)}
-                  </Text>
-                </View>
-              )}
-
-              <View style={styles.detailCard}>
-                <View style={styles.detailTitleRow}>
-                  <Text style={styles.detailTitle}>
-                    {getRoomTitle(selectedRoom)}
-                  </Text>
-                  <View style={styles.detailStatusPill}>
-                    <Text style={styles.detailStatusText}>Còn trống</Text>
-                  </View>
-                </View>
-
-                <Text style={styles.detailPrice}>
-                  {formatShortMillion(getRentPrice(selectedRoom))}
+                <TouchableOpacity
+                  style={styles.modalCloseBtn}
+                  onPress={closeRoomDetail}
+                >
+                  <Ionicons name="arrow-back" size={20} color="#0F172A" />
+                </TouchableOpacity>
+                <Text style={styles.modalHeaderTitle} numberOfLines={1}>
+                  {getRoomTitle(selectedRoom)}
                 </Text>
-
-                <View style={styles.detailMetaRow}>
-                  <View style={styles.detailMetaItem}>
-                    <Ionicons
-                      name="expand-outline"
-                      size={16}
-                      color="#1E3A8A"
-                    />
-                    <Text style={styles.detailMetaText}>
-                      Diện tích: {Number(selectedRoom.area ?? 20)}m²
-                    </Text>
-                  </View>
-                  <View style={styles.detailMetaItem}>
-                    <Ionicons name="map-outline" size={16} color="#1E3A8A" />
-                    <Text style={styles.detailMetaText}>
-                      {selectedRoom.district || "Hà Nội"}
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={styles.detailAddressBox}>
-                  <Ionicons name="location" size={16} color="#DC2626" />
-                  <Text style={styles.detailAddressText}>
-                    {selectedRoom.address ||
-                      selectedRoom.district ||
-                      "Liên hệ chủ trọ để nhận địa chỉ cụ thể"}
-                  </Text>
-                </View>
-              </View>
-
-              <View style={styles.detailCard}>
-                <Text style={styles.sectionHeading}>Chi phí dịch vụ</Text>
-                <View style={styles.serviceGrid}>
-                  <View style={styles.serviceItem}>
-                    <Text style={styles.serviceLabel}>Tiền điện</Text>
-                    <Text style={styles.serviceValue}>
-                      {formatVnd(getElectricPrice(selectedRoom))}/kWh
-                    </Text>
-                  </View>
-                  <View style={styles.serviceItem}>
-                    <Text style={styles.serviceLabel}>Tiền nước</Text>
-                    <Text style={styles.serviceValue}>
-                      {formatVnd(getWaterPrice(selectedRoom))}/m³
-                    </Text>
-                  </View>
-                  <View style={styles.serviceItem}>
-                    <Text style={styles.serviceLabel}>Internet / Wifi</Text>
-                    <Text style={styles.serviceValue}>
-                      {formatVnd(getInternetPrice(selectedRoom))}/tháng
-                    </Text>
-                  </View>
-                  <View style={styles.serviceItem}>
-                    <Text style={styles.serviceLabel}>Tiền cọc</Text>
-                    <Text style={styles.serviceValue}>
-                      {getDeposit(selectedRoom) > 0
-                        ? formatVnd(getDeposit(selectedRoom))
-                        : "Thỏa thuận"}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-
-              <View style={styles.detailCard}>
-                <Text style={styles.sectionHeading}>Mô tả & Tiện ích</Text>
-                <Text style={styles.descText}>
-                  {selectedRoom.description ||
-                    "Phòng thoáng mát, sạch sẽ, giờ giấc tự do, an ninh đảm bảo, đầy đủ điện nước riêng biệt và thanh toán minh bạch qua SmartTro."}
-                </Text>
-              </View>
-
-              {currentTenantRoomId && (
-                <View style={styles.rentingNoticeBanner}>
+                <TouchableOpacity
+                  style={styles.modalCloseBtn}
+                  onPress={() => toggleFavorite(String(selectedRoom.id))}
+                >
                   <Ionicons
-                    name="information-circle"
-                    size={18}
-                    color="#B45309"
-                  />
-                  <Text style={styles.rentingNoticeText}>
-                    Bạn đang thuê một phòng khác. Hãy kết thúc hợp đồng phòng
-                    hiện tại trước khi đặt lịch chuyển sang phòng mới.
-                  </Text>
-                </View>
-              )}
-
-              {activeAppointmentForSelectedRoom && (
-                <View style={styles.bookedBanner}>
-                  <View style={styles.bookedBannerLeft}>
-                    <Ionicons name="calendar" size={18} color="#1E3A8A" />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.bookedBannerTitle}>
-                        Bạn đã hẹn xem phòng này
-                      </Text>
-                      <Text style={styles.bookedBannerSub}>
-                        {activeAppointmentForSelectedRoom.scheduled_time} ·{" "}
-                        {formatDateVN(
-                          activeAppointmentForSelectedRoom.scheduled_date,
-                        )}{" "}
-                        (
-                        {
-                          getAppointmentStatusMeta(
-                            activeAppointmentForSelectedRoom.status,
-                          ).label
-                        }
-                        )
-                      </Text>
-                    </View>
-                  </View>
-                  <TouchableOpacity
-                    onPress={() =>
-                      handleCancelAppointment(activeAppointmentForSelectedRoom)
+                    name={
+                      favoriteIds.has(String(selectedRoom.id))
+                        ? "heart"
+                        : "heart-outline"
                     }
-                  >
-                    <Text style={styles.bookedCancelText}>Hủy</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
+                    size={20}
+                    color={
+                      favoriteIds.has(String(selectedRoom.id))
+                        ? "#EF4444"
+                        : "#0F172A"
+                    }
+                  />
+                </TouchableOpacity>
+              </View>
 
-              <View style={styles.detailCard}>
-                <Text style={styles.sectionHeading}>Liên hệ Chủ trọ</Text>
-                {loadingLandlord ? (
-                  <ActivityIndicator size="small" color="#1E3A8A" />
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={[
+                  styles.modalContent,
+                  {
+                    paddingBottom:
+                      24 + (Platform.OS === "android" ? keyboardHeight : 0),
+                  },
+                ]}
+              >
+                {selectedRoomImageUri &&
+                !brokenImages[String(selectedRoom.id)] ? (
+                  <Image
+                    source={{ uri: selectedRoomImageUri }}
+                    style={styles.modalImage}
+                    resizeMode="cover"
+                    onError={() =>
+                      setBrokenImages((prev) => ({
+                        ...prev,
+                        [String(selectedRoom.id)]: true,
+                      }))
+                    }
+                  />
                 ) : (
-                  <View style={styles.landlordRow}>
-                    <View style={styles.landlordAvatar}>
-                      <Ionicons name="person" size={20} color="#1E3A8A" />
+                  <View style={styles.modalImagePlaceholder}>
+                    <Ionicons name="home-outline" size={46} color="#94A3B8" />
+                    <Text style={styles.placeholderText}>
+                      Hình ảnh {getRoomTitle(selectedRoom)}
+                    </Text>
+                  </View>
+                )}
+
+                <View style={styles.detailCard}>
+                  <View style={styles.detailTitleRow}>
+                    <Text style={styles.detailTitle}>
+                      {getRoomTitle(selectedRoom)}
+                    </Text>
+                    <View style={styles.detailStatusPill}>
+                      <Text style={styles.detailStatusText}>Còn trống</Text>
                     </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.landlordName}>
-                        {landlordInfo?.full_name || "Chủ nhà trọ SmartTro"}
+                  </View>
+
+                  <Text style={styles.detailPrice}>
+                    {formatShortMillion(getRentPrice(selectedRoom))}
+                  </Text>
+
+                  <View style={styles.detailMetaRow}>
+                    <View style={styles.detailMetaItem}>
+                      <Ionicons
+                        name="expand-outline"
+                        size={16}
+                        color="#1E3A8A"
+                      />
+                      <Text style={styles.detailMetaText}>
+                        Diện tích: {Number(selectedRoom.area ?? 20)}m²
                       </Text>
-                      <Text style={styles.landlordPhone}>
-                        {landlordInfo?.phone || "Bấm nút Gọi chủ trọ bên dưới"}
+                    </View>
+                    <View style={styles.detailMetaItem}>
+                      <Ionicons name="map-outline" size={16} color="#1E3A8A" />
+                      <Text style={styles.detailMetaText}>
+                        {selectedRoom.district || "Hà Nội"}
                       </Text>
                     </View>
                   </View>
-                )}
-              </View>
 
-              <View style={styles.detailCard}>
-                <Text style={styles.sectionHeading}>
-                  Đánh giá phòng ({roomReviews.length})
-                </Text>
+                  <View style={styles.detailAddressBox}>
+                    <Ionicons name="location" size={16} color="#DC2626" />
+                    <Text style={styles.detailAddressText}>
+                      {selectedRoom.address ||
+                        selectedRoom.district ||
+                        "Liên hệ chủ trọ để nhận địa chỉ cụ thể"}
+                    </Text>
+                  </View>
+                </View>
 
-                {roomReviews.length === 0 ? (
-                  <Text style={styles.noReviewText}>
-                    Chưa có đánh giá nào từ người từng thuê phòng này.
-                  </Text>
-                ) : (
-                  roomReviews.map((rev) => (
-                    <View key={rev.id} style={styles.reviewItem}>
-                      <View style={styles.reviewTop}>
-                        <Text style={styles.reviewAuthor}>
-                          {rev.tenant_name}
-                        </Text>
-                        <View style={styles.starInline}>
-                          {[1, 2, 3, 4, 5].map((s) => (
-                            <Ionicons
-                              key={s}
-                              name={s <= rev.rating ? "star" : "star-outline"}
-                              size={12}
-                              color={s <= rev.rating ? "#F59E0B" : "#CBD5E1"}
-                            />
-                          ))}
-                        </View>
-                      </View>
-                      {rev.comment && (
-                        <Text style={styles.reviewComment}>{rev.comment}</Text>
-                      )}
-                      {rev.landlord_reply && (
-                        <View style={styles.landlordReplyBox}>
-                          <Text style={styles.landlordReplyLabel}>
-                            Chủ trọ phản hồi:
-                          </Text>
-                          <Text style={styles.landlordReplyText}>
-                            {rev.landlord_reply}
-                          </Text>
-                        </View>
-                      )}
+                <View style={styles.detailCard}>
+                  <Text style={styles.sectionHeading}>Chi phí dịch vụ</Text>
+                  <View style={styles.serviceGrid}>
+                    <View style={styles.serviceItem}>
+                      <Text style={styles.serviceLabel}>Tiền điện</Text>
+                      <Text style={styles.serviceValue}>
+                        {formatVnd(getElectricPrice(selectedRoom))}/kWh
+                      </Text>
                     </View>
-                  ))
+                    <View style={styles.serviceItem}>
+                      <Text style={styles.serviceLabel}>Tiền nước</Text>
+                      <Text style={styles.serviceValue}>
+                        {formatVnd(getWaterPrice(selectedRoom))}/m³
+                      </Text>
+                    </View>
+                    <View style={styles.serviceItem}>
+                      <Text style={styles.serviceLabel}>Internet / Wifi</Text>
+                      <Text style={styles.serviceValue}>
+                        {formatVnd(getInternetPrice(selectedRoom))}/tháng
+                      </Text>
+                    </View>
+                    <View style={styles.serviceItem}>
+                      <Text style={styles.serviceLabel}>Tiền cọc</Text>
+                      <Text style={styles.serviceValue}>
+                        {getDeposit(selectedRoom) > 0
+                          ? formatVnd(getDeposit(selectedRoom))
+                          : "Thỏa thuận"}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+
+                <View style={styles.detailCard}>
+                  <Text style={styles.sectionHeading}>Mô tả & Tiện ích</Text>
+                  <Text style={styles.descText}>
+                    {selectedRoom.description ||
+                      "Phòng thoáng mát, sạch sẽ, giờ giấc tự do, an ninh đảm bảo, đầy đủ điện nước riêng biệt và thanh toán minh bạch qua SmartTro."}
+                  </Text>
+                </View>
+
+                {currentTenantRoomId && (
+                  <View style={styles.rentingNoticeBanner}>
+                    <Ionicons
+                      name="information-circle"
+                      size={18}
+                      color="#B45309"
+                    />
+                    <Text style={styles.rentingNoticeText}>
+                      Bạn đang thuê một phòng khác. Hãy kết thúc hợp đồng phòng
+                      hiện tại trước khi đặt lịch chuyển sang phòng mới.
+                    </Text>
+                  </View>
                 )}
 
-                <Text style={styles.reviewHintText}>
-                  * Chỉ người đang thuê phòng mới có thể gửi đánh giá tại mục
-                  Phòng tôi.
-                </Text>
+                {activeAppointmentForSelectedRoom && (
+                  <View style={styles.bookedBanner}>
+                    <View style={styles.bookedBannerLeft}>
+                      <Ionicons name="calendar" size={18} color="#1E3A8A" />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.bookedBannerTitle}>
+                          Bạn đã hẹn xem phòng này
+                        </Text>
+                        <Text style={styles.bookedBannerSub}>
+                          {activeAppointmentForSelectedRoom.scheduled_time} ·{" "}
+                          {formatDateVN(
+                            activeAppointmentForSelectedRoom.scheduled_date,
+                          )}{" "}
+                          (
+                          {
+                            getAppointmentStatusMeta(
+                              activeAppointmentForSelectedRoom.status,
+                            ).label
+                          }
+                          )
+                        </Text>
+                      </View>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() =>
+                        handleCancelAppointment(activeAppointmentForSelectedRoom)
+                      }
+                    >
+                      <Text style={styles.bookedCancelText}>Hủy</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                <View style={styles.detailCard}>
+                  <Text style={styles.sectionHeading}>Liên hệ Chủ trọ</Text>
+                  {loadingLandlord ? (
+                    <ActivityIndicator size="small" color="#1E3A8A" />
+                  ) : (
+                    <View style={styles.landlordRow}>
+                      <View style={styles.landlordAvatar}>
+                        <Ionicons name="person" size={20} color="#1E3A8A" />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.landlordName}>
+                          {landlordInfo?.full_name || "Chủ nhà trọ SmartTro"}
+                        </Text>
+                        <Text style={styles.landlordPhone}>
+                          {landlordInfo?.phone || "Bấm nút Gọi chủ trọ bên dưới"}
+                        </Text>
+                      </View>
+                    </View>
+                  )}
+                </View>
+
+                <View style={styles.detailCard}>
+                  <Text style={styles.sectionHeading}>
+                    Đánh giá phòng ({roomReviews.length})
+                  </Text>
+
+                  {roomReviews.length === 0 ? (
+                    <Text style={styles.noReviewText}>
+                      Chưa có đánh giá nào từ người từng thuê phòng này.
+                    </Text>
+                  ) : (
+                    roomReviews.map((rev) => (
+                      <View key={rev.id} style={styles.reviewItem}>
+                        <View style={styles.reviewTop}>
+                          <Text style={styles.reviewAuthor}>
+                            {rev.tenant_name}
+                          </Text>
+                          <View style={styles.starInline}>
+                            {[1, 2, 3, 4, 5].map((s) => (
+                              <Ionicons
+                                key={s}
+                                name={s <= rev.rating ? "star" : "star-outline"}
+                                size={12}
+                                color={s <= rev.rating ? "#F59E0B" : "#CBD5E1"}
+                              />
+                            ))}
+                          </View>
+                        </View>
+                        {rev.comment && (
+                          <Text style={styles.reviewComment}>{rev.comment}</Text>
+                        )}
+                        {rev.landlord_reply && (
+                          <View style={styles.landlordReplyBox}>
+                            <Text style={styles.landlordReplyLabel}>
+                              Chủ trọ phản hồi:
+                            </Text>
+                            <Text style={styles.landlordReplyText}>
+                              {rev.landlord_reply}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                    ))
+                  )}
+
+                  <Text style={styles.reviewHintText}>
+                    * Chỉ người đang thuê phòng mới có thể gửi đánh giá tại mục
+                    Phòng tôi.
+                  </Text>
+                </View>
+              </ScrollView>
+
+              <View
+                style={[
+                  styles.modalFooter,
+                  { paddingBottom: Math.max(insets.bottom, 12) + 6 },
+                ]}
+              >
+                <TouchableOpacity
+                  style={styles.callBtn}
+                  activeOpacity={0.85}
+                  onPress={handleCallLandlord}
+                >
+                  <Ionicons name="call" size={18} color="#FFFFFF" />
+                  <Text style={styles.callBtnText}>Gọi chủ trọ</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.scheduleBtn}
+                  activeOpacity={0.85}
+                  onPress={openBookingModal}
+                >
+                  <Ionicons
+                    name={
+                      activeAppointmentForSelectedRoom
+                        ? "calendar"
+                        : "calendar-outline"
+                    }
+                    size={18}
+                    color="#1E3A8A"
+                  />
+                  <Text style={styles.scheduleBtnText}>
+                    {activeAppointmentForSelectedRoom
+                      ? "Xem lịch đã hẹn"
+                      : "Hẹn lịch xem phòng"}
+                  </Text>
+                </TouchableOpacity>
               </View>
-            </ScrollView>
+            </KeyboardAvoidingView>
 
-            <View
-              style={[
-                styles.modalFooter,
-                { paddingBottom: Math.max(insets.bottom, 12) + 6 },
-              ]}
-            >
-              <TouchableOpacity
-                style={styles.callBtn}
-                activeOpacity={0.85}
-                onPress={handleCallLandlord}
-              >
-                <Ionicons name="call" size={18} color="#FFFFFF" />
-                <Text style={styles.callBtnText}>Gọi chủ trọ</Text>
-              </TouchableOpacity>
+            {/* Lớp phủ đặt lịch ngay trên màn hình chi tiết phòng (tránh xung đột 2 Modal trên iOS) */}
+            {bookingModalVisible && (
+              <View style={styles.inlineOverlayWrap}>
+                {renderBookingSheetContent()}
+              </View>
+            )}
 
-              <TouchableOpacity
-                style={styles.scheduleBtn}
-                activeOpacity={0.85}
-                onPress={openBookingModal}
-              >
-                <Ionicons
-                  name={
-                    activeAppointmentForSelectedRoom
-                      ? "calendar"
-                      : "calendar-outline"
-                  }
-                  size={18}
-                  color="#1E3A8A"
-                />
-                <Text style={styles.scheduleBtnText}>
-                  {activeAppointmentForSelectedRoom
-                    ? "Xem lịch đã hẹn"
-                    : "Hẹn lịch xem phòng"}
-                </Text>
-              </TouchableOpacity>
-            </View>
-          </KeyboardAvoidingView>
+            {/* Lớp phủ lịch hẹn của tôi khi mở từ bên trong màn hình chi tiết phòng */}
+            {myAppointmentsModalVisible && (
+              <View style={styles.inlineOverlayWrap}>
+                {renderMyAppointmentsSheetContent()}
+              </View>
+            )}
+          </View>
         )}
       </Modal>
 
-      {/* Modal đặt lịch xem phòng */}
+      {/* Modal danh sách lịch hẹn khi mở trực tiếp từ trang Tìm trọ */}
       <Modal
-        visible={bookingModalVisible}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setBookingModalVisible(false)}
-      >
-        <KeyboardAvoidingView
-          style={styles.sheetOverlay}
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
-        >
-          <View
-            style={[
-              styles.sheetCard,
-              { paddingBottom: 16 + Math.max(insets.bottom, 12) },
-            ]}
-          >
-            <View style={styles.sheetHeader}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.sheetTitle}>Hẹn lịch xem phòng</Text>
-                <Text style={styles.sheetSub} numberOfLines={1}>
-                  {selectedRoom ? getRoomTitle(selectedRoom) : "Phòng trọ"}
-                  {landlordInfo?.full_name
-                    ? ` · Chủ trọ: ${landlordInfo.full_name}`
-                    : ""}
-                </Text>
-              </View>
-              <TouchableOpacity onPress={() => setBookingModalVisible(false)}>
-                <Ionicons name="close" size={24} color="#64748B" />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-            >
-              <Text style={styles.bookingLabel}>Chọn ngày xem phòng</Text>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.quickDateRow}
-              >
-                {dateOptions.map((opt) => {
-                  const active = bookingDate === opt.value;
-                  return (
-                    <TouchableOpacity
-                      key={opt.value}
-                      style={[
-                        styles.quickDateChip,
-                        active && styles.quickChipActive,
-                      ]}
-                      onPress={() => setBookingDate(opt.value)}
-                    >
-                      <Text
-                        style={[
-                          styles.quickDateLabel,
-                          active && styles.quickChipTextActive,
-                        ]}
-                      >
-                        {opt.label}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.quickDateSub,
-                          active && styles.quickChipTextActive,
-                        ]}
-                      >
-                        {opt.subLabel}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-
-              <TextInput
-                style={styles.bookingInput}
-                value={bookingDate}
-                onChangeText={setBookingDate}
-                placeholder="YYYY-MM-DD (VD: 2026-12-15)"
-                placeholderTextColor="#94A3B8"
-              />
-
-              <Text style={styles.bookingLabel}>Chọn khung giờ</Text>
-              <View style={styles.timeGrid}>
-                {APPOINTMENT_TIME_SLOTS.map((slot) => {
-                  const active = bookingTime === slot;
-                  return (
-                    <TouchableOpacity
-                      key={slot}
-                      style={[styles.timeChip, active && styles.quickChipActive]}
-                      onPress={() => setBookingTime(slot)}
-                    >
-                      <Text
-                        style={[
-                          styles.timeChipText,
-                          active && styles.quickChipTextActive,
-                        ]}
-                      >
-                        {slot}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              <TextInput
-                style={styles.bookingInput}
-                value={bookingTime}
-                onChangeText={setBookingTime}
-                placeholder="Hoặc nhập giờ HH:MM (VD: 15:30)"
-                placeholderTextColor="#94A3B8"
-              />
-
-              <Text style={styles.bookingLabel}>Số điện thoại liên hệ</Text>
-              <TextInput
-                style={styles.bookingInput}
-                value={bookingPhone}
-                onChangeText={setBookingPhone}
-                keyboardType="phone-pad"
-                placeholder="Nhập SĐT để chủ trọ liên hệ xác nhận"
-                placeholderTextColor="#94A3B8"
-              />
-
-              <Text style={styles.bookingLabel}>Ghi chú (không bắt buộc)</Text>
-              <TextInput
-                style={[styles.bookingInput, styles.bookingNoteInput]}
-                value={bookingNote}
-                onChangeText={setBookingNote}
-                multiline
-                placeholder="VD: Em đi cùng 1 bạn nữa, muốn xem thêm chỗ để xe..."
-                placeholderTextColor="#94A3B8"
-              />
-
-              <TouchableOpacity
-                style={[
-                  styles.submitBookingBtn,
-                  submittingBooking && { opacity: 0.6 },
-                ]}
-                onPress={handleSubmitBooking}
-                disabled={submittingBooking}
-              >
-                {submittingBooking ? (
-                  <ActivityIndicator color="#FFFFFF" />
-                ) : (
-                  <>
-                    <Ionicons name="checkmark-circle" size={18} color="#FFFFFF" />
-                    <Text style={styles.submitBookingText}>
-                      Gửi yêu cầu hẹn xem
-                    </Text>
-                  </>
-                )}
-              </TouchableOpacity>
-            </ScrollView>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-
-      {/* Modal danh sách lịch hẹn của sinh viên */}
-      <Modal
-        visible={myAppointmentsModalVisible}
+        visible={!selectedRoom && myAppointmentsModalVisible}
         animationType="slide"
         transparent
         onRequestClose={() => setMyAppointmentsModalVisible(false)}
       >
-        <View style={styles.sheetOverlay}>
-          <View
-            style={[
-              styles.sheetCard,
-              { paddingBottom: 16 + Math.max(insets.bottom, 12) },
-            ]}
-          >
-            <View style={styles.sheetHeader}>
-              <Text style={styles.sheetTitle}>Lịch hẹn xem phòng của tôi</Text>
-              <TouchableOpacity
-                onPress={() => setMyAppointmentsModalVisible(false)}
-              >
-                <Ionicons name="close" size={24} color="#64748B" />
-              </TouchableOpacity>
-            </View>
-
-            {myAppointments.length === 0 ? (
-              <View style={styles.emptyAppointmentsBox}>
-                <Ionicons name="calendar-outline" size={40} color="#94A3B8" />
-                <Text style={styles.emptyTitle}>Chưa có lịch hẹn nào</Text>
-                <Text style={styles.emptyDesc}>
-                  Chọn một phòng đang trống và bấm "Hẹn lịch xem phòng" để đặt
-                  lịch với chủ trọ.
-                </Text>
-              </View>
-            ) : (
-              <ScrollView showsVerticalScrollIndicator={false}>
-                {myAppointments.map((appt) => {
-                  const meta = getAppointmentStatusMeta(appt.status);
-                  const canCancel =
-                    appt.status === "pending" || appt.status === "confirmed";
-                  return (
-                    <View key={appt.id} style={styles.apptCard}>
-                      <View style={styles.apptTopRow}>
-                        <Text style={styles.apptRoomName} numberOfLines={1}>
-                          {appt.room_name || "Phòng trọ"}
-                        </Text>
-                        <View
-                          style={[
-                            styles.apptBadge,
-                            { backgroundColor: meta.bg },
-                          ]}
-                        >
-                          <Text
-                            style={[styles.apptBadgeText, { color: meta.color }]}
-                          >
-                            {meta.label}
-                          </Text>
-                        </View>
-                      </View>
-                      <Text style={styles.apptMeta}>
-                        Thời gian: {appt.scheduled_time} ·{" "}
-                        {formatDateVN(appt.scheduled_date)}
-                      </Text>
-                      {!!appt.room_address && (
-                        <Text style={styles.apptMeta}>
-                          Địa chỉ: {appt.room_address}
-                        </Text>
-                      )}
-                      {!!appt.note && (
-                        <Text style={styles.apptNote}>Ghi chú: {appt.note}</Text>
-                      )}
-                      {!!appt.landlord_note && (
-                        <Text style={styles.apptLandlordNote}>
-                          Phản hồi chủ trọ: {appt.landlord_note}
-                        </Text>
-                      )}
-                      {canCancel && (
-                        <TouchableOpacity
-                          style={styles.cancelApptBtn}
-                          onPress={() => handleCancelAppointment(appt)}
-                        >
-                          <Text style={styles.cancelApptBtnText}>
-                            Hủy lịch hẹn
-                          </Text>
-                        </TouchableOpacity>
-                      )}
-                    </View>
-                  );
-                })}
-              </ScrollView>
-            )}
-          </View>
-        </View>
+        {renderMyAppointmentsSheetContent()}
       </Modal>
     </View>
   );
@@ -1666,6 +1878,15 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   modalScreen: { flex: 1, backgroundColor: "#F1F5F9" },
+  inlineOverlayWrap: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 50,
+    elevation: 20,
+  },
   modalTopBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -1808,39 +2029,6 @@ const styles = StyleSheet.create({
   },
   landlordReplyLabel: { fontSize: 11, fontWeight: "700", color: "#1E3A8A" },
   landlordReplyText: { fontSize: 12, color: "#334155", marginTop: 2 },
-  writeReviewBox: {
-    marginTop: 12,
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: "#E2E8F0",
-  },
-  writeReviewLabel: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#0F172A",
-    marginBottom: 6,
-  },
-  pickStarsRow: { flexDirection: "row", gap: 6, marginBottom: 10 },
-  reviewInput: {
-    backgroundColor: "#F8FAFC",
-    borderWidth: 1,
-    borderColor: "#CBD5E1",
-    borderRadius: 10,
-    padding: 10,
-    minHeight: 68,
-    textAlignVertical: "top",
-    fontSize: 13,
-    color: "#0F172A",
-    marginBottom: 10,
-  },
-  sendReviewBtn: {
-    backgroundColor: "#1E3A8A",
-    height: 42,
-    borderRadius: 10,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  sendReviewBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
   modalFooter: {
     flexDirection: "row",
     gap: 10,
@@ -1889,7 +2077,8 @@ const styles = StyleSheet.create({
     borderColor: "#FDE68A",
     borderRadius: 12,
     padding: 12,
-    marginBottom: 12,
+    marginHorizontal: 14,
+    marginTop: 12,
   },
   rentingNoticeText: {
     flex: 1,
@@ -1908,7 +2097,8 @@ const styles = StyleSheet.create({
     borderColor: "#BFDBFE",
     borderRadius: 12,
     padding: 12,
-    marginBottom: 12,
+    marginHorizontal: 14,
+    marginTop: 12,
   },
   bookedBannerLeft: {
     flex: 1,
@@ -1930,7 +2120,7 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 20,
     paddingHorizontal: 16,
     paddingTop: 16,
-    maxHeight: "86%",
+    maxHeight: "88%",
   },
   sheetHeader: {
     flexDirection: "row",
@@ -1994,6 +2184,25 @@ const styles = StyleSheet.create({
   bookingNoteInput: {
     minHeight: 74,
     textAlignVertical: "top",
+  },
+  bookingErrorBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#FEF2F2",
+    borderWidth: 1,
+    borderColor: "#FECACA",
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 10,
+  },
+  bookingErrorText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#DC2626",
+    lineHeight: 17,
   },
   submitBookingBtn: {
     flexDirection: "row",

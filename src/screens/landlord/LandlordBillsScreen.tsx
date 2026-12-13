@@ -40,6 +40,30 @@ interface Invoice {
 
 type FilterStatus = 'all' | 'unpaid' | 'pending' | 'paid';
 
+function extractStoragePath(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+    return trimmed.replace(/^\/+/, '');
+  }
+  const publicMarker = '/storage/v1/object/public/images/';
+  const signMarker = '/storage/v1/object/sign/images/';
+  const publicIdx = trimmed.indexOf(publicMarker);
+  if (publicIdx >= 0) {
+    return decodeURIComponent(
+      trimmed.slice(publicIdx + publicMarker.length).split('?')[0]
+    );
+  }
+  const signIdx = trimmed.indexOf(signMarker);
+  if (signIdx >= 0) {
+    return decodeURIComponent(
+      trimmed.slice(signIdx + signMarker.length).split('?')[0]
+    );
+  }
+  return null;
+}
+
 export default function LandlordBillsScreen() {
   const insets = useSafeAreaInsets();
 
@@ -137,20 +161,24 @@ export default function LandlordBillsScreen() {
 
       if (error) throw error;
 
-      const { data: tenantData } = await supabase
-        .from('users')
-        .select('id')
-        .eq('room_id', selectedInvoice.room_id)
-        .eq('role', 'tenant')
-        .maybeSingle();
+      try {
+        const { data: tenantsData } = await supabase
+          .from('users')
+          .select('id')
+          .eq('room_id', selectedInvoice.room_id)
+          .eq('role', 'tenant');
 
-      if (tenantData) {
-        await supabase.from('notifications').insert({
-          user_id: tenantData.id,
-          title: 'Xác nhận thanh toán',
-          content: `Chủ trọ đã xác nhận thanh toán cho hóa đơn tiền nhà ${selectedInvoice.rooms?.room_name || ''}.`,
-          is_read: false,
-        });
+        if (tenantsData && tenantsData.length > 0) {
+          const notificationsPayload = tenantsData.map((tenant) => ({
+            user_id: tenant.id,
+            title: 'Xác nhận thanh toán',
+            content: `Chủ trọ đã xác nhận thanh toán cho hóa đơn tiền nhà ${selectedInvoice.rooms?.room_name || ''}.`,
+            is_read: false,
+          }));
+          await supabase.from('notifications').insert(notificationsPayload);
+        }
+      } catch {
+        // Không chặn thao tác xác nhận thanh toán nếu gửi thông báo lỗi tạm thời
       }
 
       Alert.alert('Thành công', 'Đã xác nhận thanh toán hóa đơn!');
@@ -178,33 +206,63 @@ export default function LandlordBillsScreen() {
 
     setRejecting(true);
     try {
-      const { error } = await supabase
+      const { data: latestInv } = await supabase
         .from('invoices')
-        .update({ status: 'unpaid', proof_img: null })
-        .eq('id', selectedInvoice.id);
-
-      if (error) throw error;
-
-      const { data: tenantData } = await supabase
-        .from('users')
-        .select('id')
-        .eq('room_id', selectedInvoice.room_id)
-        .eq('role', 'tenant')
+        .select('proof_img')
+        .eq('id', selectedInvoice.id)
         .maybeSingle();
 
-      if (tenantData) {
+      const oldProofPath = extractStoragePath(
+        latestInv?.proof_img ?? selectedInvoice.proof_img
+      );
+
+      const { data: updatedRow, error } = await supabase
+        .from('invoices')
+        .update({ status: 'unpaid', proof_img: null })
+        .eq('id', selectedInvoice.id)
+        .eq('status', 'pending')
+        .select('id')
+        .maybeSingle();
+
+      if (error) throw error;
+      if (!updatedRow) {
+        Alert.alert(
+          'Không thể từ chối',
+          'Trạng thái hóa đơn đã thay đổi trước đó. Vui lòng tải lại danh sách.'
+        );
+        setSelectedInvoice(null);
+        await fetchInvoices();
+        return;
+      }
+
+      if (oldProofPath) {
         try {
-          await supabase.from('notifications').insert({
-            user_id: tenantData.id,
+          await supabase.storage.from('images').remove([oldProofPath]);
+        } catch {
+          // Không chặn thao tác nếu xóa file cũ trên Storage lỗi tạm thời
+        }
+      }
+
+      try {
+        const { data: tenantsData } = await supabase
+          .from('users')
+          .select('id')
+          .eq('room_id', selectedInvoice.room_id)
+          .eq('role', 'tenant');
+
+        if (tenantsData && tenantsData.length > 0) {
+          const notificationsPayload = tenantsData.map((tenant) => ({
+            user_id: tenant.id,
             title: 'Biên lai thanh toán bị từ chối',
             content: `Biên lai hóa đơn ${
               selectedInvoice.rooms?.room_name || 'phòng trọ'
             } chưa được duyệt. Lý do: ${cleanReason}. Vui lòng kiểm tra và gửi lại.`,
             is_read: false,
-          });
-        } catch {
-          // Không chặn thao tác nếu gửi thông báo lỗi tạm thời
+          }));
+          await supabase.from('notifications').insert(notificationsPayload);
         }
+      } catch {
+        // Không chặn thao tác nếu gửi thông báo lỗi tạm thời
       }
 
       Alert.alert(

@@ -155,16 +155,22 @@ export default function BankSettingScreen({
         phone: phone.trim() || null,
       };
 
-      if ('bank_code' in row || !('bank_name' in row)) {
+      if ('bank_code' in row) payload.bank_code = cleanBank;
+      if ('bank_name' in row) payload.bank_name = cleanBank;
+      if ('bank_id' in row) payload.bank_id = cleanBank;
+      if (!('bank_code' in row) && !('bank_name' in row) && !('bank_id' in row)) {
         payload.bank_code = cleanBank;
-      } else {
-        payload.bank_name = cleanBank;
       }
 
-      if ('bank_account' in row || !('account_number' in row)) {
+      if ('bank_account' in row) payload.bank_account = cleanAcc;
+      if ('account_number' in row) payload.account_number = cleanAcc;
+      if ('bank_account_number' in row) payload.bank_account_number = cleanAcc;
+      if (
+        !('bank_account' in row) &&
+        !('account_number' in row) &&
+        !('bank_account_number' in row)
+      ) {
         payload.bank_account = cleanAcc;
-      } else {
-        payload.account_number = cleanAcc;
       }
 
       const { error } = await supabase

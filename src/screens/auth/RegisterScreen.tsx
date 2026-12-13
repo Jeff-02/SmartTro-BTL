@@ -72,7 +72,7 @@ export default function RegisterScreen({ navigation }: AuthProps) {
 
     setLoading(true);
     try {
-      const { error } = await supabase.auth.signUp({
+      const { data, error } = await supabase.auth.signUp({
         email: cleanEmail,
         password,
         options: {
@@ -82,9 +82,39 @@ export default function RegisterScreen({ navigation }: AuthProps) {
 
       if (error) {
         Alert.alert('Đăng ký thất bại', error.message);
-      } else {
-        Alert.alert('Đăng ký thành công', 'Tài khoản người thuê đã sẵn sàng sử dụng');
+        return;
       }
+
+      if (
+        data.user &&
+        Array.isArray(data.user.identities) &&
+        data.user.identities.length === 0
+      ) {
+        Alert.alert(
+          'Email đã được đăng ký',
+          'Địa chỉ email này đã tồn tại trên hệ thống. Vui lòng đăng nhập hoặc dùng email khác.'
+        );
+        return;
+      }
+
+      if (data.session) {
+        Alert.alert('Đăng ký thành công', 'Tài khoản người thuê đã sẵn sàng sử dụng');
+      } else {
+        Alert.alert(
+          'Kiểm tra email xác nhận',
+          `Chúng tôi đã gửi liên kết kích hoạt tới ${cleanEmail}. Vui lòng xác nhận email trước khi đăng nhập.`,
+          [
+            {
+              text: 'Về trang Đăng nhập',
+              onPress: () => navigation.navigate('Login'),
+            },
+          ]
+        );
+      }
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Có lỗi xảy ra khi đăng ký tài khoản';
+      Alert.alert('Đăng ký thất bại', message);
     } finally {
       setLoading(false);
     }
