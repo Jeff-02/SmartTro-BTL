@@ -19,7 +19,7 @@ import {
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { supabase } from "../../lib/supabase";
+import { resolveRoomImageUrl, supabase } from "../../lib/supabase";
 import {
   ViewingAppointment,
   formatDateVN,
@@ -62,11 +62,18 @@ export interface TenantInvoice {
   created_at: string;
 }
 
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+
 function formatMonthYear(dateStr: string): string {
   const d = new Date(dateStr);
   if (Number.isNaN(d.getTime())) return "";
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  return `${month}/${d.getFullYear()}`;
+  const vnDate = new Date(d.getTime() + VN_OFFSET_MS);
+  const month = String(vnDate.getUTCMonth() + 1).padStart(2, "0");
+  return `${month}/${vnDate.getUTCFullYear()}`;
+}
+
+function formatConsumption(newVal: number, oldVal: number): number {
+  return Number((Number(newVal || 0) - Number(oldVal || 0)).toFixed(2));
 }
 
 export default function TenantHomeScreen() {
@@ -74,6 +81,7 @@ export default function TenantHomeScreen() {
   const insets = useSafeAreaInsets();
 
   const [room, setRoom] = useState<TenantRoom | null>(null);
+  const [roomImageUri, setRoomImageUri] = useState<string | null>(null);
   const [invoices, setInvoices] = useState<TenantInvoice[]>([]);
   const [appointments, setAppointments] = useState<TenantAppointmentItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -123,12 +131,17 @@ export default function TenantHomeScreen() {
         if (roomErr) throw roomErr;
         if (invErr) throw invErr;
 
-        setRoom((roomData as TenantRoom) || null);
+        const typedRoom = (roomData as TenantRoom) || null;
+        const resolvedImg = await resolveRoomImageUrl(typedRoom?.image_url);
+
+        setRoom(typedRoom);
+        setRoomImageUri(resolvedImg);
         setBrokenImg(false);
         setInvoices((invData as TenantInvoice[]) || []);
         setAppointments([]);
       } else {
         setRoom(null);
+        setRoomImageUri(null);
         setInvoices([]);
         const { data: apptData } = await supabase
           .from("viewing_appointments")
@@ -368,7 +381,7 @@ export default function TenantHomeScreen() {
     );
   }
 
-  const hasRoomImage = Boolean(room.image_url) && !brokenImg;
+  const hasRoomImage = Boolean(roomImageUri) && !brokenImg;
   const locationText = room.address || room.district || null;
 
   return (
@@ -387,7 +400,7 @@ export default function TenantHomeScreen() {
             <View style={styles.roomCard}>
               {hasRoomImage && (
                 <Image
-                  source={{ uri: room.image_url! }}
+                  source={{ uri: roomImageUri! }}
                   style={styles.roomBannerImg}
                   resizeMode="cover"
                   onError={() => setBrokenImg(true)}
@@ -495,6 +508,8 @@ export default function TenantHomeScreen() {
           const dateLabel = new Date(item.created_at).toLocaleDateString(
             "vi-VN",
           );
+          const elecUsed = formatConsumption(item.elec_new, item.elec_old);
+          const waterUsed = formatConsumption(item.water_new, item.water_old);
 
           return (
             <TouchableOpacity
@@ -520,9 +535,8 @@ export default function TenantHomeScreen() {
               </View>
 
               <Text style={styles.invSub}>
-                Điện: {item.elec_old} → {item.elec_new} (
-                {item.elec_new - item.elec_old} kWh) • Nước: {item.water_old} →{" "}
-                {item.water_new} ({item.water_new - item.water_old} m³)
+                Điện: {item.elec_old} → {item.elec_new} ({elecUsed} kWh) • Nước:{" "}
+                {item.water_old} → {item.water_new} ({waterUsed} m³)
               </Text>
 
               <View style={styles.invFooter}>

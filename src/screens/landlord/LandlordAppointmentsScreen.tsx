@@ -288,11 +288,22 @@ export default function LandlordAppointmentsScreen() {
                 `${item.tenant_name} đã được gán vào ${item.room_name}.`,
               );
             } catch (err: unknown) {
+              const errObj = err as {
+                message?: string;
+                details?: string;
+                code?: string;
+              };
               const msg =
-                err instanceof Error
-                  ? err.message
-                  : 'Không thể gán sinh viên vào phòng';
-              Alert.alert('Không thể chốt phòng', msg);
+                errObj?.message ||
+                (err instanceof Error ? err.message : null) ||
+                'Không thể gán sinh viên vào phòng';
+              const extra = [errObj?.code, errObj?.details]
+                .filter(Boolean)
+                .join(' - ');
+              Alert.alert(
+                'Không thể chốt phòng',
+                extra ? `${msg} (${extra})` : msg,
+              );
             } finally {
               setProcessingId(null);
             }
