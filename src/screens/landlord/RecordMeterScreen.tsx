@@ -30,12 +30,17 @@ interface Room {
   status: 'empty' | 'occupied';
 }
 
+const VALID_METER_REGEX = /^\d+(\.\d+)?$/;
+
 export default function RecordMeterScreen() {
   const insets = useSafeAreaInsets();
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const selectedRoomIdRef = useRef<string | null>(null);
 
   const [rooms, setRooms] = useState<Room[]>([]);
+  const [billedThisMonthIds, setBilledThisMonthIds] = useState<Set<string>>(
+    new Set()
+  );
   const [selectedRoom, setSelectedRoom] = useState<Room | null>(null);
   const [elecOld, setElecOld] = useState('0');
   const [elecNew, setElecNew] = useState('');
@@ -113,6 +118,29 @@ export default function RecordMeterScreen() {
       if (data) {
         const list = data as Room[];
         setRooms(list);
+
+        if (list.length > 0) {
+          const vnNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+          const monthStart = new Date(
+            Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth(), 1) -
+              7 * 60 * 60 * 1000
+          ).toISOString();
+          const { data: monthInvoices } = await supabase
+            .from('invoices')
+            .select('room_id')
+            .in(
+              'room_id',
+              list.map((r) => r.id)
+            )
+            .gte('created_at', monthStart);
+
+          setBilledThisMonthIds(
+            new Set((monthInvoices ?? []).map((inv: any) => String(inv.room_id)))
+          );
+        } else {
+          setBilledThisMonthIds(new Set());
+        }
+
         const currentMatch = list.find((r) => r.id === selectedRoomIdRef.current);
         if (currentMatch) {
           setSelectedRoom(currentMatch);
@@ -158,6 +186,7 @@ export default function RecordMeterScreen() {
             quality: 0.6,
           })
         : await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
             allowsEditing: true,
             quality: 0.6,
           });
@@ -175,9 +204,9 @@ export default function RecordMeterScreen() {
   const calculateTotal = () => {
     if (!selectedRoom) return 0;
     const eOld = Number(elecOld) || 0;
-    const eNew = Number(elecNew) || 0;
+    const eNew = VALID_METER_REGEX.test(elecNew.trim()) ? Number(elecNew.trim()) : eOld;
     const wOld = Number(waterOld) || 0;
-    const wNew = Number(waterNew) || 0;
+    const wNew = VALID_METER_REGEX.test(waterNew.trim()) ? Number(waterNew.trim()) : wOld;
 
     const eDiff = Math.max(0, eNew - eOld);
     const wDiff = Math.max(0, wNew - wOld);
@@ -190,38 +219,23 @@ export default function RecordMeterScreen() {
     );
   };
 
-  const handleCreateInvoice = async () => {
-    Keyboard.dismiss();
-    if (!selectedRoom) {
-      Alert.alert('Chưa chọn phòng', 'Vui lòng chọn phòng trọ để chốt chỉ số');
-      return;
-    }
-
-    const eOld = Number(elecOld) || 0;
-    const eNew = Number(elecNew) || 0;
-    const wOld = Number(waterOld) || 0;
-    const wNew = Number(waterNew) || 0;
-
-    if (!elecNew.trim() || !waterNew.trim()) {
-      Alert.alert('Thiếu thông tin', 'Vui lòng nhập chỉ số điện và nước mới');
-      return;
-    }
-
-    if (eNew < eOld) {
-      Alert.alert('Sai chỉ số', 'Chỉ số điện mới không được nhỏ hơn chỉ số cũ');
-      return;
-    }
-
-    if (wNew < wOld) {
-      Alert.alert('Sai chỉ số', 'Chỉ số nước mới không được nhỏ hơn chỉ số cũ');
-      return;
-    }
+  const submitInvoice = async () => {
+    if (!selectedRoom) return;
+    const eOld = Number(elecOld.trim());
+    const eNew = Number(elecNew.trim());
+    const wOld = Number(waterOld.trim());
+    const wNew = Number(waterNew.trim());
 
     setSubmitting(true);
     try {
       let meterImgPath: string | null = null;
       if (imageUri) {
         meterImgPath = await uploadImage(imageUri, 'meters');
+        if (!meterImgPath) {
+          throw new Error(
+            'Không thể tải ảnh đồng hồ lên hệ thống. Vui lòng thử lại hoặc bỏ chọn ảnh.'
+          );
+        }
       }
 
       const totalAmount = calculateTotal();
@@ -243,20 +257,24 @@ export default function RecordMeterScreen() {
 
       if (invoiceError) throw invoiceError;
 
-      const { data: tenantData } = await supabase
-        .from('users')
-        .select('id')
-        .eq('room_id', selectedRoom.id)
-        .eq('role', 'tenant')
-        .maybeSingle();
+      try {
+        const { data: tenantsData } = await supabase
+          .from('users')
+          .select('id')
+          .eq('room_id', selectedRoom.id)
+          .eq('role', 'tenant');
 
-      if (tenantData) {
-        await supabase.from('notifications').insert({
-          user_id: tenantData.id,
-          title: 'Hóa đơn tiền nhà mới',
-          content: `Hóa đơn tháng này của ${selectedRoom.room_name} là ${totalAmount.toLocaleString('vi-VN')}đ. Vui lòng thanh toán!`,
-          is_read: false,
-        });
+        if (tenantsData && tenantsData.length > 0) {
+          const notificationsPayload = tenantsData.map((tenant) => ({
+            user_id: tenant.id,
+            title: 'Hóa đơn tiền nhà mới',
+            content: `Hóa đơn tháng này của ${selectedRoom.room_name} là ${totalAmount.toLocaleString('vi-VN')}đ. Vui lòng thanh toán!`,
+            is_read: false,
+          }));
+          await supabase.from('notifications').insert(notificationsPayload);
+        }
+      } catch {
+        // Không chặn luồng tạo hóa đơn nếu gửi thông báo lỗi tạm thời
       }
 
       Alert.alert(
@@ -267,6 +285,7 @@ export default function RecordMeterScreen() {
       setElecNew('');
       setWaterNew('');
       setImageUri(null);
+      await fetchRooms();
       handleSelectRoom(selectedRoom);
     } catch (err: unknown) {
       const message =
@@ -275,6 +294,66 @@ export default function RecordMeterScreen() {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleCreateInvoice = async () => {
+    Keyboard.dismiss();
+    if (!selectedRoom) {
+      Alert.alert('Chưa chọn phòng', 'Vui lòng chọn phòng trọ để chốt chỉ số');
+      return;
+    }
+
+    const cleanElecOld = elecOld.trim() || '0';
+    const cleanWaterOld = waterOld.trim() || '0';
+    const cleanElec = elecNew.trim();
+    const cleanWater = waterNew.trim();
+
+    if (!cleanElec || !cleanWater) {
+      Alert.alert('Thiếu thông tin', 'Vui lòng nhập chỉ số điện và nước mới');
+      return;
+    }
+
+    if (
+      !VALID_METER_REGEX.test(cleanElecOld) ||
+      !VALID_METER_REGEX.test(cleanWaterOld) ||
+      !VALID_METER_REGEX.test(cleanElec) ||
+      !VALID_METER_REGEX.test(cleanWater)
+    ) {
+      Alert.alert(
+        'Sai định dạng số',
+        'Chỉ số điện và nước phải là số không âm hợp lệ (VD: 1250)'
+      );
+      return;
+    }
+
+    const eOld = Number(cleanElecOld);
+    const eNew = Number(cleanElec);
+    const wOld = Number(cleanWaterOld);
+    const wNew = Number(cleanWater);
+
+    if (eNew < eOld) {
+      Alert.alert('Sai chỉ số', 'Chỉ số điện mới không được nhỏ hơn chỉ số cũ');
+      return;
+    }
+
+    if (wNew < wOld) {
+      Alert.alert('Sai chỉ số', 'Chỉ số nước mới không được nhỏ hơn chỉ số cũ');
+      return;
+    }
+
+    if (billedThisMonthIds.has(selectedRoom.id)) {
+      Alert.alert(
+        'Phòng đã chốt tháng này',
+        `${selectedRoom.room_name} đã có hóa đơn được tạo trong tháng hiện tại. Bạn có chắc muốn lập thêm hóa đơn nữa không?`,
+        [
+          { text: 'Hủy', style: 'cancel' },
+          { text: 'Vẫn lập hóa đơn', onPress: () => void submitInvoice() },
+        ]
+      );
+      return;
+    }
+
+    await submitInvoice();
   };
 
   if (loadingRooms) {
@@ -286,8 +365,14 @@ export default function RecordMeterScreen() {
   }
 
   const totalAmount = calculateTotal();
-  const eUsage = Math.max(0, (Number(elecNew) || 0) - (Number(elecOld) || 0));
-  const wUsage = Math.max(0, (Number(waterNew) || 0) - (Number(waterOld) || 0));
+  const parsedElecNew = VALID_METER_REGEX.test(elecNew.trim())
+    ? Number(elecNew.trim())
+    : Number(elecOld) || 0;
+  const parsedWaterNew = VALID_METER_REGEX.test(waterNew.trim())
+    ? Number(waterNew.trim())
+    : Number(waterOld) || 0;
+  const eUsage = Math.max(0, parsedElecNew - (Number(elecOld) || 0));
+  const wUsage = Math.max(0, parsedWaterNew - (Number(waterOld) || 0));
 
   return (
     <KeyboardAvoidingView
@@ -329,8 +414,43 @@ export default function RecordMeterScreen() {
                   {selectedRoom?.room_name || 'Chọn phòng'}
                 </Text>
               </View>
-              <Ionicons name="chevron-down" size={20} color="#64748B" />
+              <View style={styles.selectRoomRight}>
+                {selectedRoom && (
+                  <View
+                    style={[
+                      styles.monthBadge,
+                      billedThisMonthIds.has(selectedRoom.id)
+                        ? styles.monthBadgeDone
+                        : styles.monthBadgeTodo,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.monthBadgeText,
+                        billedThisMonthIds.has(selectedRoom.id)
+                          ? styles.monthBadgeDoneText
+                          : styles.monthBadgeTodoText,
+                      ]}
+                    >
+                      {billedThisMonthIds.has(selectedRoom.id)
+                        ? 'Đã chốt tháng này'
+                        : 'Chưa chốt'}
+                    </Text>
+                  </View>
+                )}
+                <Ionicons name="chevron-down" size={20} color="#64748B" />
+              </View>
             </TouchableOpacity>
+
+            {selectedRoom && billedThisMonthIds.has(selectedRoom.id) && (
+              <View style={styles.alreadyBilledBanner}>
+                <Ionicons name="checkmark-circle" size={16} color="#15803D" />
+                <Text style={styles.alreadyBilledText}>
+                  Phòng này đã lập hóa đơn trong tháng hiện tại. Hãy kiểm tra
+                  tab Hóa đơn trước khi chốt thêm.
+                </Text>
+              </View>
+            )}
 
             {selectedRoom && (
               <View style={styles.ratesBox}>
@@ -348,11 +468,14 @@ export default function RecordMeterScreen() {
               <Text style={styles.cardTitle}>Chỉ số Điện (kWh)</Text>
               <View style={styles.gridRow}>
                 <View style={styles.gridCol}>
-                  <Text style={styles.inputLabel}>Chỉ số cũ</Text>
+                  <Text style={styles.inputLabel}>Chỉ số cũ (sửa nếu bàn giao)</Text>
                   <TextInput
-                    style={[styles.input, styles.disabledInput]}
+                    style={styles.input}
                     value={elecOld}
-                    editable={false}
+                    onChangeText={(text) => setElecOld(text.replace(/[^0-9.]/g, ''))}
+                    keyboardType="numeric"
+                    placeholder="0"
+                    placeholderTextColor="#94A3B8"
                   />
                 </View>
                 <View style={styles.gridCol}>
@@ -360,7 +483,7 @@ export default function RecordMeterScreen() {
                   <TextInput
                     style={styles.input}
                     value={elecNew}
-                    onChangeText={setElecNew}
+                    onChangeText={(text) => setElecNew(text.replace(/[^0-9.]/g, ''))}
                     keyboardType="numeric"
                     placeholder="Nhập số mới"
                     placeholderTextColor="#94A3B8"
@@ -377,11 +500,14 @@ export default function RecordMeterScreen() {
               <Text style={styles.cardTitle}>Chỉ số Nước (m³)</Text>
               <View style={styles.gridRow}>
                 <View style={styles.gridCol}>
-                  <Text style={styles.inputLabel}>Chỉ số cũ</Text>
+                  <Text style={styles.inputLabel}>Chỉ số cũ (sửa nếu bàn giao)</Text>
                   <TextInput
-                    style={[styles.input, styles.disabledInput]}
+                    style={styles.input}
                     value={waterOld}
-                    editable={false}
+                    onChangeText={(text) => setWaterOld(text.replace(/[^0-9.]/g, ''))}
+                    keyboardType="numeric"
+                    placeholder="0"
+                    placeholderTextColor="#94A3B8"
                   />
                 </View>
                 <View style={styles.gridCol}>
@@ -389,7 +515,7 @@ export default function RecordMeterScreen() {
                   <TextInput
                     style={styles.input}
                     value={waterNew}
-                    onChangeText={setWaterNew}
+                    onChangeText={(text) => setWaterNew(text.replace(/[^0-9.]/g, ''))}
                     keyboardType="numeric"
                     placeholder="Nhập số mới"
                     placeholderTextColor="#94A3B8"
@@ -474,28 +600,50 @@ export default function RecordMeterScreen() {
               </TouchableOpacity>
             </View>
             <ScrollView>
-              {rooms.map((room) => (
-                <TouchableOpacity
-                  key={room.id}
-                  style={[
-                    styles.roomSelectItem,
-                    selectedRoom?.id === room.id && styles.roomSelectItemActive,
-                  ]}
-                  onPress={() => handleSelectRoom(room)}
-                >
-                  <Text
+              {rooms.map((room) => {
+                const isBilled = billedThisMonthIds.has(room.id);
+                return (
+                  <TouchableOpacity
+                    key={room.id}
                     style={[
-                      styles.roomSelectText,
-                      selectedRoom?.id === room.id && styles.roomSelectTextActive,
+                      styles.roomSelectItem,
+                      selectedRoom?.id === room.id && styles.roomSelectItemActive,
                     ]}
+                    onPress={() => handleSelectRoom(room)}
                   >
-                    {room.room_name}
-                  </Text>
-                  {selectedRoom?.id === room.id && (
-                    <Ionicons name="checkmark" size={20} color="#1E3A8A" />
-                  )}
-                </TouchableOpacity>
-              ))}
+                    <View style={styles.roomSelectInfo}>
+                      <Text
+                        style={[
+                          styles.roomSelectText,
+                          selectedRoom?.id === room.id && styles.roomSelectTextActive,
+                        ]}
+                      >
+                        {room.room_name}
+                      </Text>
+                      <View
+                        style={[
+                          styles.monthBadge,
+                          isBilled ? styles.monthBadgeDone : styles.monthBadgeTodo,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.monthBadgeText,
+                            isBilled
+                              ? styles.monthBadgeDoneText
+                              : styles.monthBadgeTodoText,
+                          ]}
+                        >
+                          {isBilled ? 'Đã chốt' : 'Chưa chốt'}
+                        </Text>
+                      </View>
+                    </View>
+                    {selectedRoom?.id === room.id && (
+                      <Ionicons name="checkmark" size={20} color="#1E3A8A" />
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
             </ScrollView>
           </View>
         </View>
@@ -533,7 +681,27 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   selectRoomLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  selectRoomRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   selectRoomText: { fontSize: 16, fontWeight: '700', color: '#0F172A' },
+  monthBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
+  monthBadgeDone: { backgroundColor: '#DCFCE7' },
+  monthBadgeTodo: { backgroundColor: '#FEF3C7' },
+  monthBadgeText: { fontSize: 11, fontWeight: '700' },
+  monthBadgeDoneText: { color: '#15803D' },
+  monthBadgeTodoText: { color: '#B45309' },
+  alreadyBilledBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 12,
+  },
+  alreadyBilledText: { flex: 1, fontSize: 12, color: '#166534', lineHeight: 17 },
+  roomSelectInfo: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   ratesBox: {
     backgroundColor: '#EFF6FF',
     borderRadius: 10,

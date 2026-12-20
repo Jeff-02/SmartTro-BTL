@@ -182,6 +182,7 @@ export default function MaintenanceScreen({
     providedSession ?? null,
   );
   const [tenantRoomId, setTenantRoomId] = useState<string | null>(null);
+  const [tenantLandlordId, setTenantLandlordId] = useState<string | null>(null);
   const [rooms, setRooms] = useState<RoomOption[]>([]);
   const [roomNames, setRoomNames] = useState<Record<string, string>>({});
   const [items, setItems] = useState<MaintenanceItem[]>([]);
@@ -220,24 +221,29 @@ export default function MaintenanceScreen({
         const roomId = profile?.room_id ?? null;
         setTenantRoomId(roomId);
         if (!roomId) {
+          setTenantLandlordId(null);
           setRooms([]);
           setItems([]);
           setRoomNames({});
           return;
         }
-        const { data, error } = await supabase
-          .from("maintenance")
-          .select("*")
-          .eq("room_id", roomId)
-          .order("created_at", { ascending: false });
+        const [{ data, error }, { data: room, error: roomError }] =
+          await Promise.all([
+            supabase
+              .from("maintenance")
+              .select("*")
+              .eq("room_id", roomId)
+              .order("created_at", { ascending: false }),
+            supabase
+              .from("rooms")
+              .select("id, room_name, landlord_id")
+              .eq("id", roomId)
+              .maybeSingle(),
+          ]);
         if (error) throw error;
-        setItems((data ?? []) as MaintenanceItem[]);
-        const { data: room, error: roomError } = await supabase
-          .from("rooms")
-          .select("id, room_name")
-          .eq("id", roomId)
-          .maybeSingle();
         if (roomError) throw roomError;
+        setItems((data ?? []) as MaintenanceItem[]);
+        setTenantLandlordId(room?.landlord_id ?? null);
         setRoomNames(room ? { [room.id]: room.room_name } : {});
         return;
       }
@@ -378,15 +384,31 @@ export default function MaintenanceScreen({
             "Tải ảnh lên không thành công. Hãy thử chọn ảnh khác hoặc gửi lại.",
           );
       }
+      const cleanTitle = title.trim();
       const { error } = await supabase.from("maintenance").insert({
         room_id: tenantRoomId,
-        title: title.trim(),
+        title: cleanTitle,
         description: description.trim() || null,
         image_url: imagePath,
         status: "pending",
         repair_cost: 0,
       });
       if (error) throw error;
+
+      // Gửi thông báo tức thời cho Chủ trọ
+      if (tenantLandlordId) {
+        try {
+          await supabase.from("notifications").insert({
+            user_id: tenantLandlordId,
+            title: "Báo cáo sự cố mới",
+            content: `${roomNames[tenantRoomId] || "Phòng trọ"} báo hỏng: ${cleanTitle}`,
+            is_read: false,
+          });
+        } catch {
+          // Không chặn báo cáo nếu thông báo lỗi tạm thời
+        }
+      }
+
       setTitle("");
       setDescription("");
       setPhotoUri(null);
@@ -421,22 +443,23 @@ export default function MaintenanceScreen({
 
       setResolveItem(null);
       try {
-        const { data: tenantProfile, error: tenantError } = await supabase
+        const { data: tenantProfiles, error: tenantError } = await supabase
           .from("users")
           .select("id")
           .eq("room_id", resolveItem.room_id)
-          .eq("role", "tenant")
-          .maybeSingle();
+          .eq("role", "tenant");
         if (tenantError) throw tenantError;
-        if (!tenantProfile)
+        if (!tenantProfiles || tenantProfiles.length === 0)
           throw new Error("Không tìm thấy tài khoản người thuê trong phòng.");
+        const notificationsPayload = tenantProfiles.map((tenant) => ({
+          user_id: tenant.id,
+          title: "Yêu cầu sửa chữa đã hoàn thành",
+          content: `${roomNames[resolveItem.room_id] || "Phòng của bạn"}: ${resolveItem.title}. Chi phí sửa chữa ${cost.toLocaleString("vi-VN")} đ.`,
+          is_read: false,
+        }));
         const { error: notificationError } = await supabase
           .from("notifications")
-          .insert({
-            user_id: tenantProfile.id,
-            title: "Yêu cầu sửa chữa đã hoàn thành",
-            content: `${roomNames[resolveItem.room_id] || "Phòng của bạn"}: ${resolveItem.title}. Chi phí sửa chữa ${cost.toLocaleString("vi-VN")} đ.`,
-          });
+          .insert(notificationsPayload);
         if (notificationError) throw notificationError;
         Alert.alert(
           "Đã hoàn thành",

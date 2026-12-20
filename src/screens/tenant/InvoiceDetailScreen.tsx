@@ -17,11 +17,14 @@ import * as ImagePicker from "expo-image-picker";
 import { getImageSignedUrl, supabase, uploadImage } from "../../lib/supabase";
 import { TenantInvoice, TenantRoom } from "./TenantHomeScreen";
 
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+
 function formatMonthYear(dateStr: string): string {
   const d = new Date(dateStr);
   if (Number.isNaN(d.getTime())) return "";
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  return `${month}/${d.getFullYear()}`;
+  const vnDate = new Date(d.getTime() + VN_OFFSET_MS);
+  const month = String(vnDate.getUTCMonth() + 1).padStart(2, "0");
+  return `${month}/${vnDate.getUTCFullYear()}`;
 }
 
 function toAsciiUpper(text: string): string {
@@ -33,6 +36,30 @@ function toAsciiUpper(text: string): string {
     .replace(/\s+/g, " ")
     .trim()
     .toUpperCase();
+}
+
+function extractStoragePath(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+    return trimmed.replace(/^\/+/, "");
+  }
+  const publicMarker = "/storage/v1/object/public/images/";
+  const signMarker = "/storage/v1/object/sign/images/";
+  const publicIdx = trimmed.indexOf(publicMarker);
+  if (publicIdx >= 0) {
+    return decodeURIComponent(
+      trimmed.slice(publicIdx + publicMarker.length).split("?")[0],
+    );
+  }
+  const signIdx = trimmed.indexOf(signMarker);
+  if (signIdx >= 0) {
+    return decodeURIComponent(
+      trimmed.slice(signIdx + signMarker.length).split("?")[0],
+    );
+  }
+  return null;
 }
 
 export default function InvoiceDetailScreen() {
@@ -66,7 +93,7 @@ export default function InvoiceDetailScreen() {
           await Promise.all([
             supabase
               .from("users")
-              .select("bank_code, bank_account, full_name")
+              .select("*")
               .eq("id", room.landlord_id)
               .maybeSingle(),
             invoice.meter_img
@@ -79,10 +106,20 @@ export default function InvoiceDetailScreen() {
 
         if (!isMounted) return;
         if (landlord) {
+          const row = landlord as Record<string, any>;
+          const resolvedCode = String(
+            row.bank_code ?? row.bank_name ?? row.bank_id ?? ""
+          ).trim();
+          const resolvedAccount = String(
+            row.bank_account ??
+              row.account_number ??
+              row.bank_account_number ??
+              ""
+          ).trim();
           setBank({
-            code: landlord.bank_code || "MB",
-            account: landlord.bank_account || "",
-            owner: landlord.full_name || "",
+            code: resolvedCode || "MB",
+            account: resolvedAccount,
+            owner: String(row.full_name ?? ""),
           });
         }
         setMeterUrl(signedMeter);
@@ -106,8 +143,9 @@ export default function InvoiceDetailScreen() {
 
   const cleanRoom = toAsciiUpper(room.room_name);
   const transferInfo = `${cleanRoom} THANH TOAN T${monthLabel.replace("/", "")}`;
+  const roundedAmount = Math.max(0, Math.round(Number(invoice.total_amount || 0)));
   const vietQrUrl = bank.account
-    ? `https://img.vietqr.io/image/${bank.code}-${bank.account}-compact2.png?amount=${invoice.total_amount}&addInfo=${encodeURIComponent(
+    ? `https://img.vietqr.io/image/${encodeURIComponent(bank.code)}-${encodeURIComponent(bank.account)}-compact2.png?amount=${roundedAmount}&addInfo=${encodeURIComponent(
         transferInfo,
       )}`
     : null;
@@ -125,6 +163,7 @@ export default function InvoiceDetailScreen() {
       }
 
       const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"],
         allowsEditing: false,
         quality: 0.6,
       });
@@ -133,6 +172,26 @@ export default function InvoiceDetailScreen() {
         return;
 
       setUploading(true);
+
+      const { data: currentInvoice } = await supabase
+        .from("invoices")
+        .select("status, proof_img")
+        .eq("id", invoice.id)
+        .maybeSingle();
+
+      if (currentInvoice?.status === "paid") {
+        Alert.alert(
+          "Đã thanh toán",
+          "Hóa đơn này đã được chủ trọ xác nhận thanh toán trước đó.",
+        );
+        navigation.goBack();
+        return;
+      }
+
+      const previousProofPath = extractStoragePath(
+        currentInvoice?.proof_img ?? invoice.proof_img,
+      );
+
       const filePath = await uploadImage(result.assets[0].uri, "proofs");
       if (!filePath) {
         Alert.alert(
@@ -142,22 +201,55 @@ export default function InvoiceDetailScreen() {
         return;
       }
 
-      const { error: updateErr } = await supabase
+      const newProofPath = extractStoragePath(filePath);
+
+      const { data: updatedInvoice, error: updateErr } = await supabase
         .from("invoices")
         .update({ proof_img: filePath, status: "pending" })
-        .eq("id", invoice.id);
+        .eq("id", invoice.id)
+        .neq("status", "paid")
+        .select("id")
+        .maybeSingle();
 
-      if (updateErr) throw updateErr;
+      if (updateErr || !updatedInvoice) {
+        if (newProofPath) {
+          try {
+            await supabase.storage.from("images").remove([newProofPath]);
+          } catch {
+            // Bỏ qua nếu dọn file mới thất bại
+          }
+        }
+        if (updateErr) throw updateErr;
+
+        Alert.alert(
+          "Đã thanh toán",
+          "Hóa đơn này đã được chủ trọ xác nhận thanh toán trước đó.",
+        );
+        navigation.goBack();
+        return;
+      }
+
+      if (previousProofPath && previousProofPath !== newProofPath) {
+        try {
+          await supabase.storage.from("images").remove([previousProofPath]);
+        } catch {
+          // Không chặn luồng chính nếu xóa file cũ trên Storage lỗi tạm thời
+        }
+      }
 
       if (room.landlord_id) {
-        await supabase.from("notifications").insert({
-          user_id: room.landlord_id,
-          title: "Biên lai thanh toán mới",
-          content: `${room.room_name} đã gửi biên lai thanh toán hóa đơn tháng ${monthLabel} (${Number(
-            invoice.total_amount,
-          ).toLocaleString("vi-VN")}đ). Vui lòng kiểm tra và xác nhận.`,
-          is_read: false,
-        });
+        try {
+          await supabase.from("notifications").insert({
+            user_id: room.landlord_id,
+            title: "Biên lai thanh toán mới",
+            content: `${room.room_name} đã gửi biên lai thanh toán hóa đơn tháng ${monthLabel} (${Number(
+              invoice.total_amount,
+            ).toLocaleString("vi-VN")}đ). Vui lòng kiểm tra và xác nhận.`,
+            is_read: false,
+          });
+        } catch {
+          // Không chặn luồng gửi biên lai nếu thông báo lỗi tạm thời
+        }
       }
 
       Alert.alert(

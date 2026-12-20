@@ -18,6 +18,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { Session } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase";
 
+import WelcomeScreen from "../screens/auth/WelcomeScreen";
 import LoginScreen from "../screens/auth/LoginScreen";
 import RegisterScreen from "../screens/auth/RegisterScreen";
 import RoomsScreen from "../screens/landlord/RoomsScreen";
@@ -25,10 +26,14 @@ import BankSettingScreen from "../screens/landlord/BankSettingScreen";
 import RecordMeterScreen from "../screens/landlord/RecordMeterScreen";
 import LandlordBillsScreen from "../screens/landlord/LandlordBillsScreen";
 import StatsScreen from "../screens/landlord/StatsScreen";
+import LandlordReviewsScreen from "../screens/landlord/LandlordReviewsScreen";
+import LandlordAppointmentsScreen from "../screens/landlord/LandlordAppointmentsScreen";
+import FindRoomsScreen from "../screens/tenant/FindRoomsScreen";
 import TenantHomeScreen from "../screens/tenant/TenantHomeScreen";
 import InvoiceDetailScreen from "../screens/tenant/InvoiceDetailScreen";
 import MaintenanceScreen from "../screens/maintenance/MaintenanceScreen";
 import NotificationsScreen from "../screens/notifications/NotificationsScreen";
+import ProfileScreen from "../screens/profile/ProfileScreen";
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -40,7 +45,7 @@ const LandlordNotificationsScreen = () => (
 const TenantMaintenanceScreen = () => <MaintenanceScreen role="tenant" />;
 const TenantNotificationsScreen = () => <NotificationsScreen role="tenant" />;
 
-function TenantTabs() {
+function TenantTabs({ navigation }: { navigation: any }) {
   const insets = useSafeAreaInsets();
   const bottomInset = Math.max(
     insets.bottom,
@@ -63,6 +68,17 @@ function TenantTabs() {
           fontSize: 17,
           color: "#0F172A",
         },
+        headerRight: () => (
+          <View style={styles.headerActions}>
+            <TouchableOpacity
+              style={styles.profileBtn}
+              onPress={() => navigation.navigate("Profile")}
+              accessibilityLabel="Hồ sơ cá nhân"
+            >
+              <Ionicons name="person-outline" size={20} color="#1E3A8A" />
+            </TouchableOpacity>
+          </View>
+        ),
         tabBarActiveTintColor: "#1E3A8A",
         tabBarInactiveTintColor: "#64748B",
         tabBarLabelStyle: {
@@ -79,8 +95,10 @@ function TenantTabs() {
           paddingBottom: bottomInset,
         },
         tabBarIcon: ({ focused, color, size }) => {
-          let iconName: keyof typeof Ionicons.glyphMap = "home-outline";
-          if (route.name === "TenantHome") {
+          let iconName: keyof typeof Ionicons.glyphMap = "search-outline";
+          if (route.name === "FindRooms") {
+            iconName = focused ? "search" : "search-outline";
+          } else if (route.name === "TenantHome") {
             iconName = focused ? "home" : "home-outline";
           } else if (route.name === "TenantMaintenance") {
             iconName = focused ? "build" : "build-outline";
@@ -92,9 +110,14 @@ function TenantTabs() {
       })}
     >
       <Tab.Screen
+        name="FindRooms"
+        component={FindRoomsScreen}
+        options={{ title: "Tìm trọ" }}
+      />
+      <Tab.Screen
         name="TenantHome"
         component={TenantHomeScreen}
-        options={{ title: "Trang chủ" }}
+        options={{ title: "Phòng tôi" }}
       />
       <Tab.Screen
         name="TenantMaintenance"
@@ -117,19 +140,30 @@ function LandlordTabs({ navigation }: { navigation: any }) {
     Platform.OS === "android" ? 12 : 0,
   );
   const [unreadCount, setUnreadCount] = useState(0);
+  const [pendingAppointmentsCount, setPendingAppointmentsCount] = useState(0);
 
-  const fetchUnreadCount = useCallback(async () => {
+  const fetchHeaderBadges = useCallback(async () => {
     try {
       const {
         data: { user },
       } = await supabase.auth.getUser();
       if (!user) return;
-      const { count } = await supabase
-        .from("notifications")
-        .select("id", { count: "exact", head: true })
-        .eq("is_read", false)
-        .or(`user_id.eq.${user.id},user_id.is.null`);
-      setUnreadCount(count ?? 0);
+      const [notifRes, apptRes] = await Promise.all([
+        supabase
+          .from("notifications")
+          .select("id", { count: "exact", head: true })
+          .eq("is_read", false)
+          .or(
+            `user_id.eq.${user.id},and(user_id.is.null,landlord_id.eq.${user.id})`,
+          ),
+        supabase
+          .from("viewing_appointments")
+          .select("id", { count: "exact", head: true })
+          .eq("landlord_id", user.id)
+          .eq("status", "pending"),
+      ]);
+      setUnreadCount(notifRes.count ?? 0);
+      setPendingAppointmentsCount(apptRes.count ?? 0);
     } catch {
       // Bỏ qua nếu mất mạng tạm thời
     }
@@ -137,14 +171,14 @@ function LandlordTabs({ navigation }: { navigation: any }) {
 
   useFocusEffect(
     useCallback(() => {
-      fetchUnreadCount();
-    }, [fetchUnreadCount]),
+      fetchHeaderBadges();
+    }, [fetchHeaderBadges]),
   );
 
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
-        headerTitleAlign: "center",
+        headerTitleAlign: "left",
         headerStyle: {
           backgroundColor: "#FFFFFF",
           elevation: 0,
@@ -153,19 +187,46 @@ function LandlordTabs({ navigation }: { navigation: any }) {
           borderBottomColor: "#E2E8F0",
         },
         headerTitleStyle: {
-          fontWeight: "700",
-          fontSize: 17,
+          fontWeight: "800",
+          fontSize: 18,
           color: "#0F172A",
         },
         headerRight: () => (
-          <TouchableOpacity
-            style={styles.bellBtn}
-            onPress={() => navigation.navigate("LandlordNotifications")}
-            accessibilityLabel="Mở thông báo"
-          >
-            <Ionicons name="notifications-outline" size={22} color="#0F172A" />
-            {unreadCount > 0 && <View style={styles.bellDot} />}
-          </TouchableOpacity>
+          <View style={styles.headerActions}>
+            <TouchableOpacity
+              style={styles.calendarBtn}
+              onPress={() => navigation.navigate("LandlordAppointments")}
+              accessibilityLabel="Lịch hẹn xem phòng"
+            >
+              <Ionicons name="calendar-outline" size={20} color="#1E3A8A" />
+              {pendingAppointmentsCount > 0 && <View style={styles.bellDot} />}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.starBtn}
+              onPress={() => navigation.navigate("LandlordReviews")}
+              accessibilityLabel="Xem đánh giá phòng"
+            >
+              <Ionicons name="star-outline" size={20} color="#D97706" />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.bellBtn}
+              onPress={() => navigation.navigate("LandlordNotifications")}
+              accessibilityLabel="Mở thông báo"
+            >
+              <Ionicons name="notifications-outline" size={20} color="#0F172A" />
+              {unreadCount > 0 && <View style={styles.bellDot} />}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.profileBtn}
+              onPress={() => navigation.navigate("Profile")}
+              accessibilityLabel="Hồ sơ cá nhân"
+            >
+              <Ionicons name="person-outline" size={19} color="#1E3A8A" />
+            </TouchableOpacity>
+          </View>
         ),
         tabBarActiveTintColor: "#1E3A8A",
         tabBarInactiveTintColor: "#64748B",
@@ -315,9 +376,15 @@ function RootNavigator() {
 
   return (
     <NavigationContainer>
-      <Stack.Navigator screenOptions={{ headerShown: false }}>
+      <Stack.Navigator
+        screenOptions={{
+          headerShown: false,
+          headerBackButtonDisplayMode: "minimal",
+        }}
+      >
         {authState.status === "unauthenticated" ? (
           <>
+            <Stack.Screen name="Welcome" component={WelcomeScreen} />
             <Stack.Screen name="Login" component={LoginScreen} />
             <Stack.Screen name="Register" component={RegisterScreen} />
           </>
@@ -336,11 +403,44 @@ function RootNavigator() {
               }}
             />
             <Stack.Screen
+              name="LandlordReviews"
+              component={LandlordReviewsScreen}
+              options={{
+                headerShown: true,
+                title: "Đánh giá phòng trọ",
+                headerTitleAlign: "center",
+                headerTintColor: "#0F172A",
+                headerStyle: { backgroundColor: "#FFFFFF" },
+              }}
+            />
+            <Stack.Screen
+              name="LandlordAppointments"
+              component={LandlordAppointmentsScreen}
+              options={{
+                headerShown: true,
+                title: "Lịch hẹn xem phòng",
+                headerTitleAlign: "center",
+                headerTintColor: "#0F172A",
+                headerStyle: { backgroundColor: "#FFFFFF" },
+              }}
+            />
+            <Stack.Screen
               name="LandlordNotifications"
               component={LandlordNotificationsScreen}
               options={{
                 headerShown: true,
                 title: "Thông báo",
+                headerTitleAlign: "center",
+                headerTintColor: "#0F172A",
+                headerStyle: { backgroundColor: "#FFFFFF" },
+              }}
+            />
+            <Stack.Screen
+              name="Profile"
+              component={ProfileScreen}
+              options={{
+                headerShown: true,
+                title: "Hồ sơ cá nhân",
                 headerTitleAlign: "center",
                 headerTintColor: "#0F172A",
                 headerStyle: { backgroundColor: "#FFFFFF" },
@@ -356,6 +456,17 @@ function RootNavigator() {
               options={{
                 headerShown: true,
                 title: "Chi tiết hóa đơn & Thanh toán",
+                headerTitleAlign: "center",
+                headerTintColor: "#0F172A",
+                headerStyle: { backgroundColor: "#FFFFFF" },
+              }}
+            />
+            <Stack.Screen
+              name="Profile"
+              component={ProfileScreen}
+              options={{
+                headerShown: true,
+                title: "Hồ sơ cá nhân",
                 headerTitleAlign: "center",
                 headerTintColor: "#0F172A",
                 headerStyle: { backgroundColor: "#FFFFFF" },
@@ -384,12 +495,33 @@ const styles = StyleSheet.create({
     backgroundColor: "#F1F5F9",
     padding: 24,
   },
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginRight: 10,
+  },
+  calendarBtn: {
+    padding: 6,
+    borderRadius: 10,
+    backgroundColor: "#EFF6FF",
+    position: "relative",
+  },
+  starBtn: {
+    padding: 6,
+    borderRadius: 10,
+    backgroundColor: "#FEF3C7",
+  },
   bellBtn: {
-    marginRight: 14,
     padding: 6,
     borderRadius: 10,
     backgroundColor: "#F1F5F9",
     position: "relative",
+  },
+  profileBtn: {
+    padding: 6,
+    borderRadius: 10,
+    backgroundColor: "#F1F5F9",
   },
   bellDot: {
     position: "absolute",

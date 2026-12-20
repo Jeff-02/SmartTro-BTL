@@ -22,6 +22,7 @@ type Role = "landlord" | "tenant";
 interface AppNotification {
   id: string;
   user_id: string | null;
+  landlord_id?: string | null;
   title: string;
   content: string;
   is_read: boolean;
@@ -71,19 +72,48 @@ export default function NotificationsScreen({
       if (!userId)
         throw new Error("Không tìm thấy phiên đăng nhập. Hãy đăng nhập lại.");
 
+      let tenantLandlordId: string | null = null;
+      if (role === "tenant") {
+        const { data: profile } = await supabase
+          .from("users")
+          .select("room_id")
+          .eq("id", userId)
+          .maybeSingle();
+
+        if (profile?.room_id) {
+          const { data: room } = await supabase
+            .from("rooms")
+            .select("landlord_id")
+            .eq("id", profile.room_id)
+            .maybeSingle();
+          tenantLandlordId = room?.landlord_id ?? null;
+        }
+      }
+
       const { data, error } = await supabase
         .from("notifications")
-        .select("id, user_id, title, content, is_read, created_at")
+        .select("id, user_id, landlord_id, title, content, is_read, created_at")
         .or(`user_id.eq.${userId},user_id.is.null`)
         .order("created_at", { ascending: false });
       if (error) throw error;
-      setNotifications((data ?? []) as AppNotification[]);
+
+      const filtered = ((data ?? []) as AppNotification[]).filter((item) => {
+        if (item.user_id === userId) return true;
+        if (item.user_id === null) {
+          if (role === "landlord") return item.landlord_id === userId;
+          return Boolean(
+            tenantLandlordId && item.landlord_id === tenantLandlordId,
+          );
+        }
+        return false;
+      });
+      setNotifications(filtered);
     } catch (error: unknown) {
       Alert.alert("Không tải được thông báo", getErrorMessage(error));
     } finally {
       setLoading(false);
     }
-  }, [session]);
+  }, [role, session]);
 
   useFocusEffect(
     useCallback(() => {
@@ -107,15 +137,15 @@ export default function NotificationsScreen({
         item.id === notification.id ? { ...item, is_read: true } : item,
       ),
     );
-    let updateQuery = supabase
+    // Thông báo chung (user_id === null) chỉ đánh dấu đọc cục bộ, không ghi đè dòng dùng chung
+    if (notification.user_id === null) return;
+
+    const { error } = await supabase
       .from("notifications")
       .update({ is_read: true })
-      .eq("id", notification.id);
-    updateQuery =
-      notification.user_id === null
-        ? updateQuery.is("user_id", null)
-        : updateQuery.eq("user_id", notification.user_id);
-    const { error } = await updateQuery;
+      .eq("id", notification.id)
+      .eq("user_id", notification.user_id);
+
     if (error) {
       setNotifications((current) =>
         current.map((item) =>
@@ -146,19 +176,49 @@ export default function NotificationsScreen({
       if (!user)
         throw new Error("Không tìm thấy phiên đăng nhập. Hãy đăng nhập lại.");
 
-      const { error } = await supabase.from("notifications").insert({
+      const { data: myRooms, error: roomsError } = await supabase
+        .from("rooms")
+        .select("id")
+        .eq("landlord_id", user.id)
+        .eq("status", "occupied")
+        .eq("is_active", true);
+      if (roomsError) throw roomsError;
+
+      const roomIds = (myRooms ?? []).map((r: any) => r.id);
+      let tenantIds: string[] = [];
+      if (roomIds.length > 0) {
+        const { data: tenants, error: tenantsError } = await supabase
+          .from("users")
+          .select("id")
+          .in("room_id", roomIds)
+          .eq("role", "tenant");
+        if (tenantsError) throw tenantsError;
+        tenantIds = (tenants ?? []).map((t: any) => t.id);
+      }
+
+      if (tenantIds.length === 0) {
+        Alert.alert(
+          "Chưa có người thuê",
+          "Hiện chưa có sinh viên nào đang thuê phòng của bạn để nhận thông báo.",
+        );
+        return;
+      }
+
+      const rows = tenantIds.map((tid) => ({
         landlord_id: user.id,
-        user_id: null,
+        user_id: tid,
         title: cleanTitle,
         content: cleanContent,
         is_read: false,
-      });
+      }));
+
+      const { error } = await supabase.from("notifications").insert(rows);
       if (error) throw error;
       setTitle("");
       setContent("");
       Alert.alert(
-        "Đã đăng thông báo",
-        "Thông báo chung đã được gửi tới người thuê.",
+        "Đã gửi thông báo",
+        `Thông báo đã được gửi riêng tới ${tenantIds.length} người đang thuê phòng của bạn.`,
       );
       await loadNotifications();
     } catch (error: unknown) {
@@ -177,7 +237,7 @@ export default function NotificationsScreen({
         <Text style={styles.sectionTitle}>Đăng thông báo chung</Text>
       </View>
       <Text style={styles.helpText}>
-        Thông báo sẽ hiển thị cho tất cả người thuê.
+        Thông báo sẽ được gửi tới tất cả sinh viên đang thuê phòng của bạn.
       </Text>
       <TextInput
         style={styles.input}

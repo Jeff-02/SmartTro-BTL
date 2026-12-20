@@ -1,4 +1,3 @@
-
 import 'react-native-url-polyfill/auto';
 
 import { AppState, Platform } from 'react-native';
@@ -104,7 +103,6 @@ export async function uploadImage(
 
     // Lưu đường dẫn file vào database
     return fileName;
-
   } catch (err) {
     console.error('Lỗi upload ảnh:', err);
     return null;
@@ -124,9 +122,39 @@ export async function getImageSignedUrl(
     if (error) throw error;
 
     return data.signedUrl;
-
   } catch (err) {
     console.error('Lỗi tạo Signed URL:', err);
     return null;
   }
+}
+
+// 6. Chuyển đổi đường dẫn lưu trữ (hoặc URL Storage cũ) sang Signed URL hợp lệ
+export async function resolveRoomImageUrl(
+  imageUrl?: string | null
+): Promise<string | null> {
+  if (!imageUrl) return null;
+  const trimmed = imageUrl.trim();
+  if (!trimmed) return null;
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    const marker = '/storage/v1/object/';
+    const idx = trimmed.indexOf(marker);
+    if (idx === -1) return trimmed;
+
+    const afterMarker = trimmed.slice(idx + marker.length);
+    const cleanPath = afterMarker.split('?')[0];
+    const parts = cleanPath.split('/');
+
+    if (parts.length >= 2 && parts[0] === 'images') {
+      const storagePath = decodeURIComponent(parts.slice(1).join('/'));
+      return await getImageSignedUrl(storagePath);
+    }
+    if (parts.length >= 3 && parts[1] === 'images') {
+      const storagePath = decodeURIComponent(parts.slice(2).join('/'));
+      return await getImageSignedUrl(storagePath);
+    }
+    return trimmed;
+  }
+
+  return await getImageSignedUrl(trimmed);
 }
